@@ -1,0 +1,10 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">눈길</string>
+    <string name="title_activity_main">눈길</string>
+    <string name="package_name">com.cortana.nungil</string>
+    <string name="custom_url_scheme">com.cortana.nungil</string>
+    <string name="remote_key_service_label">눈길 리모컨 키</string>
+    <string name="notif_service_label">눈길 메시지·음악</string>
+    <string name="remote_key_service_desc">블루투스 리모컨 버튼을 받아 G2 안경 화면을 넘기는 데 씁니다. 화면 내용은 읽지 않고 키 입력만 받습니다.</string>
+</resources>

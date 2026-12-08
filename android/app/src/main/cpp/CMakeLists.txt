@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.22.1)
+project(nungil_lc3 C)
+file(GLOB LC3_SRC ${CMAKE_CURRENT_SOURCE_DIR}/liblc3/src/*.c)
+add_library(nungil_lc3 SHARED lc3_jni.c ${LC3_SRC})
+target_include_directories(nungil_lc3 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/liblc3/include)
+target_compile_options(nungil_lc3 PRIVATE -O2 -ffast-math -Wno-unused-parameter)
+target_link_libraries(nungil_lc3 m)

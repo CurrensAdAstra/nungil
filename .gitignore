@@ -1,0 +1,15 @@
+node_modules/
+dist/
+.DS_Store
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+*.iml
+tools/golden/evenhub_pb2.py
+__pycache__/
+
+# 작업용 묶음 파일
+.m*.zip
+nungil-m*.zip

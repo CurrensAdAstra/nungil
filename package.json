@@ -1,0 +1,27 @@
+{
+  "name": "nungil",
+  "private": true,
+  "version": "0.1.0",
+  "description": "눈길 — Even Realities G2용 HUD 앱 (Capacitor + Kotlin)",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host",
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit",
+    "sync": "npm run build && cap sync android",
+    "open": "cap open android",
+    "live": "cap run android --live-reload --host 0.0.0.0 --port 5173"
+  },
+  "dependencies": {
+    "@capacitor/android": "^9.1.1",
+    "@capacitor/core": "^9.1.1",
+    "@fontsource/ibm-plex-sans-kr": "^5.3.1",
+    "fflate": "^0.8.4",
+    "pdfjs-dist": "^6.5.438"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^9.1.1",
+    "typescript": "^5.9.0",
+    "vite": "^7.0.0"
+  }
+}
