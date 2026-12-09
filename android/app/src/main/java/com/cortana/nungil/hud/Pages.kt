@@ -40,6 +40,10 @@ data class Page(val texts: List<TextBox>, val images: List<ImageBox> = emptyList
         require(texts.size <= 8) { "텍스트 컨테이너는 8개까지" }
         require(texts.count { it.capture } <= 1) { "입력을 받는 컨테이너는 하나만" }
         (texts.map { it.name } + images.map { it.name }).forEach { require(it.length <= 14) { "이름 14자 초과: $it" } }
+        // 번호·이름은 글·그림을 통틀어 하나씩만. 겹치면 안경이 그림을 엉뚱한 상자에 넣다가 화면 기능이 멈춘다(안경을 껐다 켜야 풀림)
+        val ids = texts.map { it.id to it.name } + images.map { it.id to it.name }
+        ids.groupBy { it.first }.values.firstOrNull { it.size > 1 }?.let { dup -> throw IllegalArgumentException("컨테이너 번호 ${dup[0].first} 중복: ${dup.map { it.second }}") }
+        ids.groupBy { it.second }.values.firstOrNull { it.size > 1 }?.let { dup -> throw IllegalArgumentException("컨테이너 이름 중복: ${dup[0].second}") }
     }
 }
 
@@ -201,7 +205,10 @@ object Pages {
         val address: String?,
         val addressAgeMin: Int?,
         val destination: String?,
+        /** 경로를 벗어나 새 경로를 기다리는 중(예전 경로의 화살표·거리는 지우고 "다시 찾는 중"만 보인다) */
         val offRoute: Boolean = false,
+        /** 다시 찾기가 실패했을 때 대신 보일 말 */
+        val problem: String? = null,
     )
 
     fun distText(m: Int): String = when {
@@ -303,9 +310,14 @@ object Pages {
     }
 
     // ───────────── 녹음·받아쓰기 ─────────────
+    /**
+     * recent = 이번 녹음에서 받아쓴 문장들(오래된 것부터).
+     * viewEnd = 스와이프로 거슬러 올라가 보고 있는 끝 줄(줄바꿈한 뒤의 줄 번호). null이면 지금 내용을 따라간다.
+     */
     data class Rec(
         val running: Boolean, val method: String, val glasses: Boolean, val elapsedMs: Long,
         val levelDb: Double, val receiving: Boolean, val recent: List<String>, val partial: String, val status: String, val file: String?,
+        val viewEnd: Int? = null,
     )
 
     private val METHOD_TITLE = mapOf("audio" to "소리만", "both" to "소리+받아쓰기", "text" to "받아쓰기만")
@@ -315,6 +327,31 @@ object Pages {
         val n = (((db + 60) / 60) * cells).toInt().coerceIn(0, cells)
         val bars = "▁▂▃▄▅▆▇█"
         return (0 until cells).joinToString("") { i -> if (i < n) bars[minOf(bars.length - 1, i)].toString() else "▁" }
+    }
+
+    private fun recPanel() = TextBox("rec_panel", 3, PANEL_X, 4, W - PANEL_X - 2, H - 8, "", PANEL, capture = true)
+
+    /** 받아쓰는 중인 녹음의 판에 들어갈 줄(줄바꿈까지 끝낸 것). last가 있으면 마지막 문장 몇 개만 */
+    private fun recLines(r: Rec, inner: Int, last: Int? = null): List<String> {
+        val body = ArrayList<String>()
+        for (l in (if (last != null) r.recent.takeLast(last) else r.recent)) Layout.wrap(G2Font.sanitize(l), inner).forEach { body += it }
+        if (r.partial.isNotBlank()) Layout.wrap(G2Font.sanitize("${r.partial}…"), inner).takeLast(2).forEach { body += it }
+        return body
+    }
+
+    /**
+     * 받아쓰는 중 스와이프: 보고 있는 끝 줄을 한 쪽 앞(dir = -1)·뒤(dir = +1)로 옮긴 값.
+     * 한 번에 판 높이보다 두 줄 적게 넘긴다. 맨 뒤까지 오면 null(= 다시 지금 내용을 따라감).
+     */
+    fun recordScroll(r: Rec, dir: Int): Int? {
+        if (!r.running || r.method == "audio") return null
+        val p = recPanel()
+        val n = recLines(r, p.innerW).size
+        if (n <= p.rows) return null
+        val cur = r.viewEnd ?: n
+        if (dir > 0 && n - cur <= p.rows) return null            // 남은 줄이 한 판에 다 들어오면 바로 지금 내용으로
+        val next = cur + dir * maxOf(1, p.rows - 2)
+        return if (next >= n) null else next.coerceAtLeast(p.rows - 1)
     }
 
     fun record(now: LocalDateTime, r: Rec, battery: List<Batt>? = null, timer: String? = null): Page {
@@ -327,28 +364,39 @@ object Pages {
         val meta = ArrayList<String>()
         meta += (if (r.glasses) "안경 마이크" else "폰 마이크")
         meta += if (!r.running) "대기" else if (r.receiving) levelBar(r.levelDb) else "소리가 안 들어와요"
+        if (r.running && r.method != "audio") meta += "스와이프: 앞 내용"
         val metaBox = TextBox("rec_meta", 2, 0, 104, LEFT_W, 108, Layout.fit(meta.map { G2Font.sanitize(it) }, LEFT_W - 8, 3))
-        val panel0 = TextBox("rec_panel", 3, PANEL_X, 4, W - PANEL_X - 2, H - 8, "", PANEL, capture = true)
+        val panel0 = recPanel()
         val inner = panel0.innerW
-        val body = ArrayList<String>()
+        val rows = panel0.rows
+        val shown: List<String>
         if (!r.running) {
+            val body = ArrayList<String>()
             body += "오른쪽 탭: 녹음 시작"
-            body += "스와이프: 방식 바꾸기"
+            body += "스와이프: 지난 녹음 보기"
             body += rule(inner)
             r.file?.let { body += "저장: $it" }
             if (r.status.isNotBlank()) body += r.status
+            shown = body.map { G2Font.sanitize(it) }.take(rows)
         } else if (r.method == "audio") {
+            val body = ArrayList<String>()
             body += "녹음 중"
             body += "오른쪽 탭: 끝내기"
-            body += "왼쪽 탭: ★ 표시"
+            body += "스와이프: 지난 녹음 보기"
             r.file?.let { body += rule(inner); body += it }
+            shown = body.map { G2Font.sanitize(it) }.take(rows)
         } else {
-            for (l in r.recent) Layout.wrap(l, inner).forEach { body += it }
-            if (r.partial.isNotBlank()) Layout.wrap("${r.partial}…", inner).takeLast(2).forEach { body += it }
-            if (body.isEmpty()) body += r.status.ifBlank { "말을 하면 받아써요" }
+            // 받아쓰는 중: 맨 아래가 지금. 스와이프로 거슬러 올라가면 그 자리에 머문다(새 문장이 와도 밀리지 않게 끝 줄 번호로 기억)
+            val end = r.viewEnd
+            if (end == null) {
+                val all = recLines(r, inner, last = rows)
+                shown = if (all.isEmpty()) listOf(G2Font.sanitize(r.status.ifBlank { "말을 하면 받아써요" })) else all.takeLast(rows)
+            } else {
+                val all = recLines(r, inner)
+                val e = end.coerceIn(minOf(all.size, rows - 1), all.size)
+                shown = all.subList(maxOf(0, e - (rows - 1)), e) + "▼ 아래로 넘기면 지금 내용"
+            }
         }
-        val rows = panel0.rows
-        val shown = body.map { G2Font.sanitize(it) }.takeLast(rows)
         return Page(
             listOf(head, metaBox, panel0.copy(text = Layout.fit(shown, inner, rows))),
             listOfNotNull(img, batteryImage(battery, W - BatteryIcons.W - 4, 7)),
@@ -357,7 +405,19 @@ object Pages {
 
     // ───────────── 홈: 왼쪽 시계는 그대로, 오른쪽 카드가 돈다(공식 대시보드처럼) ─────────────
     /** 오른쪽 판 하나: 카드(제목·위치·줄들·아래 점) 또는 메뉴(커서 있는 목록) */
-    data class Panel(val title: String, val pos: String, val lines: List<String>, val footer: String = "")
+    data class Panel(val title: String, val pos: String, val lines: List<String>, val footer: String = "", val wrapAll: Boolean = false)
+
+    /** 방금 온 메시지(잠깐 띄우는 알림) */
+    data class Notice(val app: String, val sender: String, val text: String)
+
+    /** 홈 화면 오른쪽 판을 잠깐 새 메시지로 바꾼다(글만 바뀌므로 깜빡임이 없다) */
+    fun noticePanel(n: Notice) = Panel("● 새 메시지", n.app, listOfNotNull(n.sender.ifBlank { null }?.let { "$it:" }, n.text.replace('\n', ' ')), "오른쪽 탭: 자세히", wrapAll = true)
+
+    /** 다른 화면(목록·자세히·음악 등) 위에 잠깐 띄우는 새 메시지 */
+    fun noticePage(n: Notice, battery: List<Batt>? = null, overlay: String? = null): Page {
+        val lines = Layout.wrap(G2Font.sanitize(n.text.replace('\n', ' ')), FULL_INNER)
+        return full("● ${n.app}  ${n.sender}".trim(), "", lines, "오른쪽 탭: 자세히 · 왼쪽 탭: 닫기", battery, overlay)
+    }
 
     /** 카드 개수만큼 점: 지금 카드는 ● */
     fun dots(i: Int, n: Int) = (0 until n).joinToString(" ") { if (it == i) "●" else "○" }
@@ -428,7 +488,7 @@ object Pages {
         body += spread(G2Font.sanitize(panel.title), panel.pos, inner)
         body += rule(inner)
         val bodyRows = rows - 2 - (if (panel.footer.isNotBlank()) 1 else 0)
-        val wrapped = panel.lines.flatMap { l -> Layout.wrap(G2Font.sanitize(l), inner).take(2) }
+        val wrapped = panel.lines.flatMap { l -> Layout.wrap(G2Font.sanitize(l), inner).let { if (panel.wrapAll) it else it.take(2) } }
         body += wrapped.take(bodyRows)
         while (body.size < rows - 1 && panel.footer.isNotBlank()) body += ""
         if (panel.footer.isNotBlank()) body += centered(panel.footer, inner)
@@ -449,58 +509,76 @@ object Pages {
     }
 
     // ───────────── 운전(일상 모양) ─────────────
-    // 왼쪽: "12월 8일 19:56" / 속도(큰 숫자) km/h / 남은 거리·도착·지역 / 배터리(맨 아래)
+    // 왼쪽: "12월 8일 19:56" / 속도(큰 숫자) / 남은 거리·도착·지역 / 배터리(맨 아래)
     // 오른쪽 판: 목적지 / 방향 화살표 + 다음 방향 바꿀 곳까지 거리(큰 숫자) / 안내 문장 / 주소
+    //
+    // 그림 상자(속도·화살표·거리)는 내용이 달라져도 크기와 자리가 늘 같다. 예전에는 숫자 자릿수에 맞춰 상자 크기를 바꿨는데,
+    // 그러면 속도가 9↔10·99↔100, 남은 거리가 90m↔100m·9.9km↔10km로 넘어갈 때와 경로를 다시 받을 때마다 배치가 달라져서
+    // 안경이 화면을 처음부터 다시 만들고 그림 넷을 모두 다시 받느라 몇 초씩 멈췄다.
     private const val SPEED_AREA_H = 126          // 날짜(30) 아래 ~ 상태 줄(160) 위
+    private const val SPEED_W = LEFT_W - 6
+    private const val SPEED_H = 112               // 190x112 4비트 BMP = 3조각(126이면 4조각)
+    private const val NEXT_H = 70                 // 200x70 = 2조각(84면 3조각)
     private const val ARROW_ROWS = 6              // 패널 9줄 = 목적지 1 + 화살표 6 + 안내 1 + 주소 1
 
-    /** 글자 수에 맞춰 폭·높이 안에 들어가는 가장 큰 점 간격 */
-    private fun fitPitch(text: String, w: Int, h: Int, max: Int): Int {
-        val units = maxOf(1, DotFont.textWidth(text, 1))
-        return minOf(max, w / units, h / 7).coerceAtLeast(2)
+    /**
+     * 다음 안내까지 거리 → (큰 숫자, 단위). 멀 때는 성기게 바꿔서 그림을 덜 보낸다:
+     * 1km 이상은 0.1km, 300m 이상은 50m, 그 아래는 10m 단위.
+     */
+    fun nextDistParts(m: Int): Pair<String, String> {
+        val tenths = (maxOf(0, m) + 50) / 100          // 0.1km 단위(반올림)
+        return when {
+            m >= 1000 && tenths >= 1000 -> "${tenths / 10}" to "km"        // 100km 이상은 소수 없이
+            m >= 1000 -> "${tenths / 10}.${tenths % 10}" to "km"
+            m >= 300 -> "${(m / 50) * 50}" to "m"
+            else -> "${(maxOf(0, m) / 10) * 10}" to "m"
+        }
     }
 
-    fun driveHome(now: LocalDateTime, d: Drive, battery: List<Batt>? = null, overlay: String? = null, weather: Weather? = null): Page {
+    fun driveHome(now: LocalDateTime, d: Drive, battery: List<Batt>? = null, overlay: String? = null, weather: Weather? = null, notice: Notice? = null): Page {
         val navOn = d.destination != null
         val dateText = "${now.monthValue}월 ${now.dayOfMonth}일 ${hm(now)}" + (overlay?.let { "  $it" } ?: "")
         val date = TextBox("d_date", 1, 0, 0, LEFT_W, 30, centered(Layout.truncate(G2Font.sanitize(dateText), LEFT_W - 8), LEFT_W - 8))
-        // 속도: 왼쪽 칸(날짜 아래~상태 줄 위)을 꽉 채우도록 자릿수에 맞춰 점 크기를 고른다
-        val speedText = d.speedKmh?.toString() ?: "-"
-        val speedPitch = fitPitch(speedText, LEFT_W - 6, SPEED_AREA_H, 18)
-        val speedBmp = DotFont.number(speedText, LEFT_W - 6, pitch = speedPitch, dot = speedPitch - maxOf(1, speedPitch / 5))
-        val speed = ImageBox("v_speed", 5, 2, 32 + (SPEED_AREA_H - 7 * speedPitch) / 2, speedBmp)
+        // 속도: 상자는 그대로 두고 그 안에서 자릿수에 맞는 가장 큰 숫자로
+        val speed = ImageBox("v_speed", 5, 2, 32 + (SPEED_AREA_H - SPEED_H) / 2, DotFont.boxed(d.speedKmh?.toString() ?: "-", SPEED_W, SPEED_H, 16))
         val rows = if (navOn) listOf(
             d.remainKm?.let { "남은 거리 %.1fkm".format(it) } ?: "남은 거리 -",
             "도착 ${d.etaText ?: "-"}",
             if (d.offRoute) "▲ 경로 다시 찾는 중" else (weather?.region ?: ""),
         ) else listOf(weather?.region ?: "위치 확인 중", weather?.text ?: "", "")
         val st = TextBox("d_status", 2, 0, 160, LEFT_W, 3 * G2Font.lineHeight + 4, rows.joinToString("\n") { Layout.truncate(G2Font.sanitize(it), LEFT_W - 8) })
-        val images = arrayListOf(speed)
-        batteryImage(battery, (LEFT_W - BatteryIcons.W) / 2, H - BatteryIcons.H)?.let { images += it }
 
         val panel0 = TextBox("v_panel", 3, PANEL_X, 4, W - PANEL_X - 2, H - 8, "", PANEL, capture = true)
         val inner = panel0.innerW
         val lines = ArrayList<String>()
         val texts = arrayListOf(date, st)
+        val nav = ArrayList<ImageBox>()
         if (navOn) {
-            lines += Layout.truncate(G2Font.sanitize("◆ ${d.destination}"), inner)
+            // 새 메시지가 오면 목적지 줄과 주소 줄만 잠깐 빌린다(화살표·거리·안내 문장은 그대로)
+            lines += Layout.truncate(G2Font.sanitize(if (notice != null) "● ${notice.app} ${notice.sender}".trim() else "◆ ${d.destination}"), inner)
             repeat(ARROW_ROWS) { lines += "" }                 // 큰 화살표·거리 자리(그림)
-            lines += Layout.truncate(G2Font.sanitize(d.nextText ?: "안내 준비 중"), inner)
-            lines += Layout.truncate(G2Font.sanitize(d.address ?: "위치 확인 중"), inner)
+            lines += Layout.truncate(G2Font.sanitize(if (d.offRoute) (d.problem ?: "경로를 벗어났어요 · 다시 찾는 중") else (d.nextText ?: "안내 준비 중")), inner)
+            lines += Layout.truncate(G2Font.sanitize(notice?.text?.replace('\n', ' ') ?: d.address ?: "위치 확인 중"), inner)
             // 방향 화살표: 제목 줄 바로 아래부터 빈 줄 전체 높이만큼 크게
             val top = 4 + 12 + G2Font.lineHeight
             val area = ARROW_ROWS * G2Font.lineHeight
             val size = minOf(144, area) and 1.inv()           // 펌웨어 그림 높이 한계 144
-            images += ImageBox("v_arrow", 7, PANEL_X + 10, top + (area - size) / 2, Arrows.drawFit(d.nextKind, size))
-            // 다음 방향 바꿀 곳까지 거리: 화살표 오른쪽 남은 자리를 채운다
-            d.nextDistanceM?.let { m ->
-                val (num, unit) = if (m >= 1000) "%.1f".format(m / 1000.0) to "km" else "${(m / 10) * 10}" to "m"
-                val nx = PANEL_X + 10 + size + 8
-                val nw = (W - 10 - nx) and 1.inv()
-                val p = fitPitch(num, nw, area - 40, 12)
-                images += ImageBox("v_next", 9, nx, top + (area - 40 - 7 * p) / 2, DotFont.number(num, nw, pitch = p, dot = p - maxOf(1, p / 5)))
-                texts += TextBox("v_unit", 7, nx, top + area - 38, nw, 32, spread("", unit, nw - 8))
-            }
+            val ax = PANEL_X + 10
+            // 경로를 다시 찾는 동안에는 예전 경로의 화살표·거리를 지운다(이미 틀린 안내를 보고 따라가지 않게)
+            val kind = if (d.offRoute) Arrows.Kind.NONE else d.nextKind
+            val (num, unit) = d.nextDistanceM?.takeIf { !d.offRoute }?.let { nextDistParts(it) } ?: ("" to "")
+            // 다음 방향 바꿀 곳까지 거리: 화살표 오른쪽 남은 자리. 거리가 없어도 상자는 그대로 둔다(빈 그림·빈 글)
+            val nx = ax + size + 8
+            val nw = (W - 10 - nx) and 1.inv()
+            // 번호는 이 화면의 다른 상자와 겹치면 안 된다: 글 1·2·3·4, 그림 5(속도)·7(화살표)·8(거리)·9(배터리)
+            nav += ImageBox("v_arrow", 7, ax, top + (area - size) / 2, Arrows.drawFit(kind, size))
+            nav += ImageBox("v_next", 8, nx, top + (area - 40 - NEXT_H) / 2, DotFont.boxed(num, nw, NEXT_H, 10))
+            texts += TextBox("v_unit", 4, nx, top + area - 38, nw, 32, if (unit.isEmpty()) " " else spread("", unit, nw - 8))
+        } else if (notice != null) {
+            lines += "● 새 메시지 · ${notice.app}"
+            lines += rule(inner)
+            if (notice.sender.isNotBlank()) lines += "${notice.sender}:"
+            Layout.wrap(G2Font.sanitize(notice.text.replace('\n', ' ')), inner).forEach { lines += it }
         } else {
             lines += "◆ 운전"
             lines += rule(inner)
@@ -511,19 +589,27 @@ object Pages {
             lines += d.address ?: "위치 확인 중"
             if (d.addressAgeMin != null) lines += if (d.addressAgeMin <= 0) "방금 갱신 · 탭: 다시" else "${d.addressAgeMin}분 전 · 탭: 다시"
         }
+        // 그림은 이 순서로 보낸다: 방향·거리를 먼저, 자주 바뀌는 속도는 그 뒤
+        val images = nav + speed + listOfNotNull(batteryImage(battery, (LEFT_W - BatteryIcons.W) / 2, H - BatteryIcons.H))
         return Page(texts + panel0.copy(text = panelText(lines, panel0)), images.take(4))
     }
 
     // ───────────── 이동 고르기(큰 그림 셋) ─────────────
     val MOVE_NAMES = listOf("운전", "걷기", "자전거")
 
+    /**
+     * 그림 석 장은 고른 칸과 상관없이 늘 같은 한 장이다. 예전에는 고른 칸을 그림 안에서 밝게·테두리로 표시해서
+     * 스와이프할 때마다 그림 전체(16KB)를 다시 보냈다. 이제 고른 칸은 아래 글(▶ 이름 + 밑줄)로만 표시하므로
+     * 스와이프는 글 두 칸만 바뀌고, 그림은 이 화면에 들어올 때 한 번만 간다.
+     */
     fun moveChooser(selected: Int, battery: List<Batt>? = null, overlay: String? = null): Page {
         val headW = W - 8 - BatteryIcons.W - 8
         val head = TextBox("c_head", 1, 4, 0, headW, 34, spread("◆ 이동", overlay ?: "", headW - 8))
-        val strip = ImageBox("c_icons", 5, (W - 288) / 2, 44, MoveIcons.strip(selected))
+        val x0 = (W - MoveIcons.CELL * 3) / 2
+        val strip = ImageBox("c_icons", 5, x0 + MoveIcons.stripX, 52, MoveIcons.strip())
         val labels = MOVE_NAMES.mapIndexed { i, n ->
-            val t = if (i == selected) "▶ $n" else n
-            TextBox("c_l$i", 2 + i, (W - 288) / 2 + i * 96, 160, 96, 34, centered(t, 88))
+            val t = if (i == selected) centered("▶ $n", 88) + "\n" + centered("━━━━", 88) else centered(n, 88)
+            TextBox("c_l$i", 2 + i, x0 + i * MoveIcons.CELL, 134, MoveIcons.CELL, 62, t)
         }
         val hint = TextBox("c_hint", 6, 0, 236, W, 40, centered("스와이프: 고르기 · 오른쪽 탭: 시작 · 왼쪽 탭: 나오기", W - 8), capture = true)
         return Page(listOf(head) + labels + hint, listOfNotNull(strip, batteryImage(battery, W - BatteryIcons.W - 4, 7)))
@@ -534,7 +620,7 @@ object Pages {
 
     fun moveHome(now: LocalDateTime, m: Move, battery: List<Batt>? = null, overlay: String? = null, weather: Weather? = null): Page {
         val km = m.distanceM / 1000
-        val clockArea = listOf(ImageBox("m_km", 9, 10, 44, DotFont.number("%.2f".format(km), 176, pitch = 6, dot = 5)))
+        val clockArea = listOf(ImageBox("m_km", 5, 10, 44, DotFont.number("%.2f".format(km), 176, pitch = 6, dot = 5))) // 5 = 시계 자리 번호(배터리 9와 겹치지 않게)
         val rows = listOf("● ${m.title} ${mmss(m.elapsedMs)}", m.pace ?: "속도 재는 중", weather?.region ?: "")
         val (texts0, images) = leftColumn(now, weather, listOf("", ""), battery, null, clockArea, rows, statusY = 130)
         val texts = texts0 + TextBox("m_kmu", 7, 150, 92, 44, 30, "km")

@@ -28,11 +28,17 @@ object AppSettings {
         loadGestures(); loadKeys()
         com.cortana.nungil.hud.Pages.hour24 = hour24
         MessageStore.muted = mutedApps
+        // 녹음 방식의 기본은 "소리+받아쓰기". 예전에는 안경 스와이프가 방식을 바꿔서 저장값이 모르는 새 달라졌을 수 있다 → 한 번만 되돌린다
+        prefs?.let { p -> if (p.getInt("recMethodReset", 0) < 1) p.edit().putString("recMethod", "both").putInt("recMethodReset", 1).apply() }
     } }
 
     var tmapKey: String
         get() = prefs?.getString("tmapKey", "") ?: ""
-        set(v) { prefs?.edit()?.putString("tmapKey", v.trim())?.apply() }
+        set(v) {
+            // 빈 값이면 저장된 키를 지운다
+            val k = v.trim()
+            prefs?.edit()?.let { e -> if (k.isEmpty()) e.remove("tmapKey") else e.putString("tmapKey", k) }?.apply()
+        }
     var mode: Int
         get() = prefs?.getInt("mode", 0) ?: 0
         set(v) { prefs?.edit()?.putInt("mode", v)?.apply() }
@@ -45,7 +51,7 @@ object AppSettings {
     var screenOffSec: Int
         get() = prefs?.getInt("screenOffSec", 30) ?: 30
         set(v) { prefs?.edit()?.putInt("screenOffSec", v.coerceIn(0, 3600))?.apply() }
-    /** 운전 모드에서는 항상 켜 둠 */
+    /** 이동 메뉴(고르기·운전·걷기·자전거)에 들어와 있는 동안에는 화면을 항상 켜 둠 */
     var keepOnDriving: Boolean
         get() = (prefs?.getInt("keepOnDriving", 1) ?: 1) == 1
         set(v) { prefs?.edit()?.putInt("keepOnDriving", if (v) 1 else 0)?.apply() }
@@ -61,7 +67,7 @@ object AppSettings {
     var micTranslate: String
         get() = prefs?.getString("micTranslate", "glasses") ?: "glasses"
         set(v) { prefs?.edit()?.putString("micTranslate", v)?.apply() }
-    /** 녹음 방식: audio(소리만) / both(소리+받아쓰기) / text(받아쓰기만) */
+    /** 녹음 방식: audio(소리만) / both(소리+받아쓰기, 기본) / text(받아쓰기만). 폰 앱에서만 바꾼다 */
     var recMethod: String
         get() = prefs?.getString("recMethod", "both") ?: "both"
         set(v) { prefs?.edit()?.putString("recMethod", v)?.apply() }
@@ -191,6 +197,8 @@ object AppSettings {
 object DriveSource {
     private val main = Handler(Looper.getMainLooper())
     private val io = Executors.newSingleThreadExecutor()
+    /** 주소 찾기는 따로: 망이 느리면 오래 걸리는데, 같은 줄에 세우면 경로 다시 찾기가 그 뒤에서 기다린다 */
+    private val geo = Executors.newSingleThreadExecutor()
     private lateinit var ctx: Context
     private var lm: LocationManager? = null
     private val listeners = ArrayList<() -> Unit>()
@@ -209,7 +217,14 @@ object DriveSource {
     private var progress: Route.Progress? = null
     private var routeBusy = false
     private var offCount = 0
+    /** 경로를 벗어나서 새 경로를 기다리는 중(화면에는 예전 안내 대신 "다시 찾는 중") */
+    private var rerouting = false
+    /** 키·권한·사용량 문제로 경로를 못 받았다 → 같은 요청을 되풀이해도 소용없으니 목적지를 다시 고를 때까지 청하지 않는다 */
+    private var routeFatal = false
     private var lastReroute = 0L
+    private val rerouteTimes = ArrayDeque<Long>()
+    private var arrived = false
+    private val speedFilter = com.cortana.nungil.hud.SpeedFilter()
     var error: String? = null; private set
 
     fun init(context: Context) { ctx = context.applicationContext; AppSettings.init(ctx) }
@@ -234,7 +249,7 @@ object DriveSource {
     fun stop() {
         if (!running) return
         lm?.removeUpdates(gps); lm?.removeUpdates(net)
-        running = false; speedKmh = null
+        running = false; speedKmh = null; speedFilter.reset()
         Hub.log("운전 모드: 위치 받기 멈춤")
         changed()
     }
@@ -249,19 +264,22 @@ object DriveSource {
     private fun onFix(l: Location, fromGps: Boolean) {
         val prev = last
         last = l
-        speedKmh = when {
-            !fromGps -> speedKmh
+        // 속도는 흔들림을 걸러서(±1km/h로 오르내릴 때마다 큰 숫자 그림을 다시 보내지 않게)
+        if (fromGps) speedKmh = speedFilter.feed(when {
             l.hasSpeed() -> (l.speed * 3.6f).toInt()
             prev != null && l.time > prev.time -> (prev.distanceTo(l) / ((l.time - prev.time) / 1000f) * 3.6f).toInt()
             else -> null
-        }
+        })
         refreshAddress(false)
         route?.let { r ->
             val p = r.progress(l.latitude, l.longitude)
             progress = p
-            offCount = if (p.offRouteM > 60 && l.accuracy < 40) offCount + 1 else 0
-            if (offCount >= 3 && System.currentTimeMillis() - lastReroute > 20_000) reroute()
-            if (p.remainM < 30) { Hub.log("목적지 도착"); }
+            // 경로 이탈: GPS 위치 두 번이 이어서 벗어났으면 바로 새 경로를 청한다(예전: 60m 넘게 세 번 + 20초에 한 번만)
+            val off = fromGps && Route.offRoute(p, l.accuracy, if (l.hasBearing()) l.bearing else null, if (l.hasSpeed()) l.speed else null)
+            offCount = if (off) offCount + 1 else 0
+            if (offCount >= 2) { rerouting = true; reroute() }
+            else if (!off && rerouting && !routeBusy) rerouting = false   // 새 경로를 받기 전에 원래 경로로 돌아왔다
+            if (p.remainM < 30) { if (!arrived) { arrived = true; Hub.log("목적지 도착") } } else if (p.remainM > 100) arrived = false
         }
         changed()
     }
@@ -271,7 +289,7 @@ object DriveSource {
         val t = System.currentTimeMillis()
         if (addressBusy || (!force && t - addressAt < AppSettings.addressEveryMin * 60_000L)) return
         addressBusy = true
-        io.execute {
+        geo.execute {
             val a = runCatching {
                 @Suppress("DEPRECATION")
                 Geocoder(ctx, Locale.KOREA).getFromLocation(l.latitude, l.longitude, 1)?.firstOrNull()?.let { ad ->
@@ -296,7 +314,7 @@ object DriveSource {
         if (key.isBlank()) error("TMAP 키가 없어요. 폰 앱 > 설정에서 넣어 주세요.")
         val c = URL(url).openConnection() as HttpURLConnection
         c.requestMethod = method
-        c.connectTimeout = 8000; c.readTimeout = 10000
+        c.connectTimeout = 5000; c.readTimeout = 8000
         c.setRequestProperty("appKey", key)
         c.setRequestProperty("Accept", "application/json")
         if (body != null) {
@@ -307,8 +325,19 @@ object DriveSource {
         val code = c.responseCode
         if (code == 204) return ""
         val text = (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
-        if (code !in 200..299) error("TMAP 응답 $code: ${text.take(160)}")
+        if (code !in 200..299) error(tmapError(code, text))
         return text
+    }
+
+    /** TMAP 오류를 사람이 알아볼 말로 */
+    private fun tmapError(code: Int, body: String): String {
+        val msg = Regex("\"(?:errorMessage|message)\"\\s*:\\s*\"([^\"]+)\"").find(body)?.groupValues?.get(1)
+        return when (code) {
+            401 -> "TMAP 키가 틀렸어요(401). 설정에서 키를 다시 넣어 주세요"
+            403 -> "TMAP 키에 이 기능 권한이 없어요(403). SK open API에서 'TMAP API' 상품(경로안내 포함) 사용 신청을 확인하세요"
+            429 -> "TMAP 하루 사용량을 다 썼어요(429)"
+            else -> "TMAP 응답 $code" + (msg?.let { ": $it" } ?: "")
+        }
     }
 
     /** 장소 검색(폰 앱에서 호출). 현재 위치가 있으면 가까운 곳 우선 */
@@ -327,19 +356,35 @@ object DriveSource {
     fun navigate(poi: Tmap.Poi) {
         destination = poi
         route = null; progress = null; offCount = 0
+        rerouting = false; routeFatal = false; lastReroute = 0L; rerouteTimes.clear(); arrived = false
         if (!running) start()
         requestRoute()
         changed()
     }
 
     fun cancel() {
-        destination = null; route = null; progress = null
+        destination = null; route = null; progress = null; rerouting = false; offCount = 0
         changed()
     }
 
+    /** 폰 앱에서 TMAP 키를 지웠을 때: 키가 있어야 하는 눈길 자체 길안내를 끝낸다(TMAP 앱 알림을 읽는 안내는 그대로) */
+    fun keyRemoved() = main.post {
+        if (destination != null) Hub.log("TMAP 키를 지워서 눈길 길안내를 끝냅니다")
+        destination = null; route = null; progress = null; error = null; rerouting = false; offCount = 0
+        changed()
+    }
+
+    /**
+     * 경로를 벗어난 동안 위치가 올 때마다 불린다. 새 경로를 청하되 너무 자주 청하지는 않는다:
+     * 보통 8초에 한 번, 3분 안에 다섯 번 넘게 벗어났으면(안내를 따르지 않고 달리는 중) 30초에 한 번.
+     */
     private fun reroute() {
-        lastReroute = System.currentTimeMillis(); offCount = 0
-        Hub.log("경로 이탈 → 다시 찾기")
+        val now = System.currentTimeMillis()
+        while (rerouteTimes.isNotEmpty() && now - rerouteTimes.first() > 180_000) rerouteTimes.removeFirst()
+        val gap = if (rerouteTimes.size >= 5) 30_000L else 8_000L
+        if (routeFatal || routeBusy || now - lastReroute < gap) return
+        lastReroute = now; rerouteTimes.addLast(now)
+        Hub.log("경로 이탈(${progress?.offRouteM?.toInt() ?: 0}m) → 다시 찾기")
         requestRoute()
     }
 
@@ -358,8 +403,18 @@ object DriveSource {
             main.post {
                 routeBusy = false
                 if (destination != dest) return@post
-                r.onSuccess { route = it; error = null; progress = last?.let { l -> it.progress(l.latitude, l.longitude) }; Hub.log("경로 받음 ${"%.1f".format(it.totalDistanceM / 1000.0)}km, ${it.totalTimeS / 60}분") }
-                r.onFailure { error = it.message; Hub.log("경로 실패: ${it.message}") }
+                r.onSuccess {
+                    route = it; error = null; rerouting = false; routeFatal = false; offCount = 0
+                    progress = last?.let { l -> it.progress(l.latitude, l.longitude) }
+                    Hub.log("경로 받음 ${"%.1f".format(it.totalDistanceM / 1000.0)}km, ${it.totalTimeS / 60}분")
+                }
+                r.onFailure {
+                    error = it.message; Hub.log("경로 실패: ${it.message}")
+                    // 키·권한 문제가 아니면(망 끊김 등) 20초 뒤 다시
+                    val fatal = it.message?.let { m -> "(401)" in m || "(403)" in m || "(429)" in m } == true || AppSettings.tmapKey.isBlank()
+                    routeFatal = fatal
+                    if (!fatal) main.postDelayed({ if (route == null && destination == dest) requestRoute() }, 20_000)
+                }
                 changed()
             }
         }
@@ -419,13 +474,15 @@ object DriveSource {
             speedKmh = speedKmh,
             nextDistanceM = p?.nextDistM?.toInt(),
             nextText = p?.next?.text ?: (if (dest != null) error else null),
-            nextKind = p?.next?.let { Arrows.fromTmapTurnType(it.turnType) } ?: Arrows.Kind.NONE,
+            nextKind = p?.next?.let { Arrows.forGuide(it.turnType, it.text) } ?: Arrows.Kind.NONE,
             etaText = p?.let { val eta = now.plusSeconds(it.remainS.toLong()); "%02d:%02d".format(eta.hour, eta.minute) },
             remainKm = p?.remainM?.div(1000.0),
             address = address ?: (if (!running) (error ?: "위치 꺼짐") else null),
             addressAgeMin = if (address != null) ageMin else null,
             destination = dest?.name,
-            offRoute = p != null && offCount > 0,
+            offRoute = dest != null && rerouting,
+            // 다시 찾기가 실패했으면 그 까닭을(TMAP 키·사용량 문제는 그대로, 망 문제 등은 짧게)
+            problem = if (dest != null && rerouting) error?.let { if (it.startsWith("TMAP")) it else "경로를 못 받았어요 · 다시 시도합니다" } else null,
         )
     }
 

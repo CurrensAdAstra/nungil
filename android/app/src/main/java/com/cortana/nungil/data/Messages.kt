@@ -56,6 +56,21 @@ object MessageStore {
         changed()
     }
 
+    /**
+     * 이미 떠 있던 알림의 내용을 채워 넣는다(새 메시지로 치지 않는다: 화면을 켜거나 알림을 띄우지 않음).
+     * 앱을 새로 깔거나 다시 켠 직후에는 알림 개수만 세어져서 "메시지 3개"인데 내용은 비어 있었다.
+     */
+    @Synchronized fun restore(list: List<Msg>): Int {
+        var n = 0
+        for (m in list) if (recent.none { it.key == m.key && it.text == m.text }) { recent += m; n++ }
+        if (n == 0) return 0
+        recent.sortByDescending { it.time }
+        while (recent.size > 40) recent.removeAt(recent.size - 1)
+        lastAdded = null
+        changed()
+        return n
+    }
+
     fun setCounts(c: Map<String, Int>) {
         if (c == rawCounts) return
         rawCounts = c
@@ -79,9 +94,49 @@ class NotifService : NotificationListenerService() {
 
     override fun onListenerConnected() {
         Hub.log("알림 접근 연결됨")
+        importActive()
         recount()
         MediaWatcher.start(this)
     }
+
+    /** 지금 떠 있는 메시지 알림들의 내용을 읽어 온다 */
+    private fun importActive() {
+        val active = runCatching { activeNotifications }.getOrNull() ?: return
+        val found = ArrayList<Msg>()
+        // 알림 하나를 읽다 문제가 생겨도(다른 앱이 넣은 알 수 없는 자료 등) 나머지는 계속 읽는다
+        for (sbn in active) runCatching { found += messagesIn(sbn) }
+        val n = MessageStore.restore(found)
+        if (n > 0) Hub.log("이미 와 있던 메시지 ${n}개의 내용을 읽어 왔습니다")
+    }
+
+    /** 알림 하나에 든 메시지들(내가 보낸 답장은 빼고). 메시지 앱이 아니거나 묶음 알림이면 빈 목록 */
+    private fun messagesIn(sbn: StatusBarNotification): List<Msg> {
+        val app = MessageStore.APPS[sbn.packageName] ?: return emptyList()
+        val n = sbn.notification ?: return emptyList()
+        if (n.flags and Notification.FLAG_GROUP_SUMMARY != 0) return emptyList()
+        val ex = n.extras ?: return emptyList()
+        val title = ex.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()
+            ?: ex.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: ""
+        val all = messagesArray(ex)?.mapNotNull { it as? Bundle } ?: emptyList()
+        if (all.isEmpty()) {
+            // 대화 모양이 아닌 알림: 제목 = 보낸 사람, 글 = 내용
+            val text = (ex.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString() ?: ex.getCharSequence(Notification.EXTRA_TEXT)?.toString())?.trim().orEmpty()
+            return if (text.isBlank()) emptyList() else listOf(Msg(sbn.key, app, title, text, localTime(sbn.postTime)))
+        }
+        return all.filter { !fromMe(it) }.mapNotNull { b ->
+            val text = b.getCharSequence("text")?.toString()?.trim().orEmpty()
+            if (text.isBlank()) null
+            else Msg(sbn.key, app, b.getCharSequence("sender")?.toString()?.takeIf { it.isNotBlank() } ?: title, text,
+                localTime(b.getLong("time", 0L).takeIf { it > 0 } ?: sbn.postTime))
+        }
+    }
+
+    private fun localTime(ms: Long) = LocalDateTime.ofInstant(Instant.ofEpochMilli(ms), ZoneId.systemDefault())
+
+    /** 대화 알림 속 한 줄이 내가 보낸 것인지(보낸 사람 이름도, 사람 정보도 없으면 나) */
+    @Suppress("DEPRECATION")
+    private fun fromMe(b: Bundle): Boolean =
+        runCatching { b.getCharSequence("sender") == null && b.getParcelable<Parcelable>("sender_person") == null }.getOrDefault(false)
 
     override fun onListenerDisconnected() {
         MediaWatcher.stop()
@@ -93,6 +148,8 @@ class NotifService : NotificationListenerService() {
         val n = sbn.notification ?: return
         if (n.flags and Notification.FLAG_GROUP_SUMMARY != 0) { recount(); return }
         val ex = n.extras ?: return
+        // 알림에서 바로 답장하면 내 답장이 마지막 줄로 붙어서 알림이 다시 온다 → 새 메시지가 아니다
+        if ((messagesArray(ex)?.lastOrNull() as? Bundle)?.let { fromMe(it) } == true) { recount(); return }
         val last = lastMessage(ex)
         val sender = last?.first?.takeIf { it.isNotBlank() }
             ?: ex.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()
@@ -101,8 +158,7 @@ class NotifService : NotificationListenerService() {
             ?: ex.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
             ?: ex.getCharSequence(Notification.EXTRA_TEXT)?.toString() ?: ""
         if (text.isNotBlank()) {
-            val t = LocalDateTime.ofInstant(Instant.ofEpochMilli(sbn.postTime), ZoneId.systemDefault())
-            MessageStore.add(Msg(sbn.key, app, sender, text.trim(), t))
+            MessageStore.add(Msg(sbn.key, app, sender, text.trim(), localTime(sbn.postTime)))
         }
         recount()
     }

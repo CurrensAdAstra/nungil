@@ -124,14 +124,16 @@ object MoveIcons {
         ring(b, x + 24, y + 54, 8.0, 3.0, v); ring(b, x + 56, y + 54, 8.0, 3.0, v)                                // 바퀴
     }
 
-    fun walk(b: Bitmap4, ox: Int, oy: Int, v: Int) {
-        val x = ox.toDouble(); val y = oy.toDouble()
-        b.fillCircle(x + 42, y + 12, 6.5, v)                       // 머리
-        b.thickLine(x + 40, y + 22, x + 36, y + 46, 7.0, v)        // 몸
-        b.thickLine(x + 39, y + 27, x + 28, y + 38, 4.5, v)        // 팔(뒤)
-        b.thickLine(x + 39, y + 27, x + 50, y + 36, 4.5, v)        // 팔(앞)
-        b.thickLine(x + 36, y + 45, x + 26, y + 68, 5.5, v)        // 다리(뒤)
-        b.thickLine(x + 36, y + 45, x + 48, y + 66, 5.5, v)        // 다리(앞)
+    /** k = 크기 배율(그림 가운데 기준). 세 그림 가운데 사람이 가장 커서, 한 장으로 묶을 때는 조금 줄여 높이를 맞춘다 */
+    fun walk(b: Bitmap4, ox: Int, oy: Int, v: Int, k: Double = 1.0) {
+        fun px(a: Double) = ox + 38 + (a - 38) * k
+        fun py(c: Double) = oy + 38.5 + (c - 38.5) * k
+        b.fillCircle(px(42.0), py(12.0), 6.5 * k, v)                           // 머리
+        b.thickLine(px(40.0), py(22.0), px(36.0), py(46.0), 7.0 * k, v)        // 몸
+        b.thickLine(px(39.0), py(27.0), px(28.0), py(38.0), 4.5 * k, v)        // 팔(뒤)
+        b.thickLine(px(39.0), py(27.0), px(50.0), py(36.0), 4.5 * k, v)        // 팔(앞)
+        b.thickLine(px(36.0), py(45.0), px(26.0), py(68.0), 5.5 * k, v)        // 다리(뒤)
+        b.thickLine(px(36.0), py(45.0), px(48.0), py(66.0), 5.5 * k, v)        // 다리(앞)
     }
 
     fun bike(b: Bitmap4, ox: Int, oy: Int, v: Int) {
@@ -147,22 +149,29 @@ object MoveIcons {
         b.thickLine(x + 54, y + 28, x + 58, y + 22, 3.5, v); b.thickLine(x + 56, y + 22, x + 64, y + 22, 3.5, v) // 손잡이
     }
 
-    private fun roundRect(b: Bitmap4, x: Int, y: Int, w: Int, h: Int, r: Int, v: Int) {
-        b.fillRect(x + r, y, w - 2 * r, h, v); b.fillRect(x, y + r, w, h - 2 * r, v)
-        for ((cx, cy) in listOf(x + r to y + r, x + w - r - 1 to y + r, x + r to y + h - r - 1, x + w - r - 1 to y + h - r - 1))
-            b.fillCircle(cx + 0.5, cy + 0.5, r.toDouble(), v)
+    /** 한 칸 폭(아래 이름 글 상자와 같은 간격) */
+    const val CELL = 96
+    /** 사람 그림 배율: 묶은 그림 높이가 56줄 이하가 되어 4비트 BMP가 두 조각(7,600바이트)에 들어간다 */
+    private const val WALK_SCALE = 0.86
+
+    /** (그림, 세 칸 묶음 왼쪽 끝에서 그림까지 x 거리) — 한 번만 만든다 */
+    private val built: Pair<Bitmap4, Int> by lazy {
+        val full = Bitmap4(CELL * 3, 80)
+        for (i in 0 until 3) {
+            val ox = i * CELL + 8
+            when (i) { 0 -> car(full, ox, 0, 15); 1 -> walk(full, ox, 0, 15, WALK_SCALE); else -> bike(full, ox, 0, 15) }
+        }
+        // 켜진 점이 있는 범위만 남긴다(빈 가장자리만큼 보낼 양이 준다). 폭·x는 짝수로
+        val bb = full.bounds() ?: intArrayOf(0, 0, full.w - 1, full.h - 1)
+        val x = bb[0] and 1.inv()
+        val w = (bb[2] - x + 2) and 1.inv()
+        full.crop(x, bb[1], minOf(w, full.w - x), bb[3] - bb[1] + 1) to x
     }
 
-    /** 세 칸(96px씩) 한 장: 고른 칸은 밝게 + 둥근 테두리, 나머지는 흐리게 */
-    fun strip(selected: Int): Bitmap4 {
-        val b = Bitmap4(288, 112)
-        for (i in 0 until 3) {
-            val x0 = i * 96 + 3
-            if (i == selected) { roundRect(b, x0, 2, 90, 108, 12, 15); roundRect(b, x0 + 3, 5, 84, 102, 9, 0) }
-            val v = if (i == selected) 15 else 6
-            val ox = i * 96 + 8; val oy = 18
-            when (i) { 0 -> car(b, ox, oy, v); 1 -> walk(b, ox, oy, v); else -> bike(b, ox, oy, v) }
-        }
-        return b
-    }
+    /**
+     * 세 칸(96px씩) 한 장. 고른 칸과 상관없이 늘 같은 그림이라, 이동 화면에 들어올 때 한 번만 보내면 된다
+     * (고른 칸은 그림 아래 글로 표시한다 → 스와이프할 때 그림을 다시 보내지 않는다).
+     */
+    fun strip(): Bitmap4 = built.first
+    val stripX: Int get() = built.second
 }

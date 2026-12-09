@@ -32,12 +32,43 @@ object NoteStore {
         }
 
     fun read(name: String) = file(name).takeIf { it.exists() }?.readText() ?: ""
-    fun delete(name: String) = file(name).delete()
+    fun delete(name: String): Boolean { sessionsAt = 0L; return file(name).delete() }
     fun append(name: String, text: String) = file(name).appendText(text)
+
+    /** 한 번의 녹음: 같은 시각에 시작한 소리 파일(.wav)과 받아쓰기 노트(.md) 묶음 */
+    class Session(val name: String, val audio: String?, val note: String?, val seconds: Long?, val preview: String?, val modified: Long)
+
+    private var sessionsCache: List<Session> = emptyList()
+    private var sessionsAt = 0L
+    /** 목록을 다시 읽게 한다(녹음을 시작·끝냈을 때) */
+    fun invalidate() { sessionsAt = 0L }
+
+    /** 안경의 "지난 녹음 보기" 목록(새것부터). 화면을 그릴 때마다 불리므로 몇 초 동안은 읽어 둔 것을 쓴다 */
+    fun sessions(): List<Session> {
+        val t = System.currentTimeMillis()
+        if (t - sessionsAt < 5_000) return sessionsCache
+        sessionsAt = t
+        val files = (dir.listFiles() ?: emptyArray()).filter { it.isFile && (it.name.endsWith(".wav") || it.name.endsWith(".md")) }
+        // 새것부터 40개만(미리보기를 읽는 양을 줄인다). 미리보기는 노트 앞부분만 읽는다
+        sessionsCache = files.groupBy { com.cortana.nungil.hud.Format.recBase(it.name) ?: it.name }.values
+            .sortedByDescending { fs -> fs.maxOf { it.lastModified() } }.take(40)
+            .map { fs ->
+                val audio = fs.firstOrNull { it.name.endsWith(".wav") }
+                val note = fs.firstOrNull { it.name.endsWith(".md") }
+                val head = note?.let { f -> runCatching { f.bufferedReader().use { r -> val buf = CharArray(600); val n = r.read(buf); if (n > 0) String(buf, 0, n) else "" } }.getOrNull() }
+                Session(
+                    name = (note ?: audio)!!.name, audio = audio?.name, note = note?.name,
+                    seconds = audio?.let { (it.length() - 44).coerceAtLeast(0) / 32_000 },
+                    preview = head?.let { com.cortana.nungil.hud.Format.notePreview(it.substringBeforeLast('\n', it)) },
+                    modified = fs.maxOf { it.lastModified() },
+                )
+            }
+        return sessionsCache
+    }
 }
 
 /**
- * 녹음 모드. 방식(설정): 소리만 / 소리+받아쓰기 / 받아쓰기만. 마이크(설정): 안경 / 폰.
+ * 녹음 모드. 방식(폰 앱 설정, 기본 소리+받아쓰기): 소리만 / 소리+받아쓰기 / 받아쓰기만. 마이크(설정): 안경 / 폰.
  * 받아쓰기는 문장마다 시각과 함께 노트(.md)에 붙여 쓴다.
  */
 object Recorder {
@@ -55,6 +86,8 @@ object Recorder {
     var partial = ""; private set
     var status = ""; private set
     val recent = ArrayList<String>()
+    /** 이번 녹음에서 받아쓴 문장 전부(안경에서 스와이프로 거슬러 볼 때 쓴다). recent는 마지막 몇 개만 */
+    val lines = ArrayList<String>()
     private var wav: WavWriter? = null
     private var stream: SpeechStream? = null
     private var source: PcmSource? = null
@@ -67,20 +100,13 @@ object Recorder {
     val method get() = AppSettings.recMethod
     val useGlasses get() = AppSettings.micRecord == "glasses"
 
-    fun cycleMethod(step: Int) {
-        if (running) return
-        val i = (METHODS.indexOf(method) + step + METHODS.size) % METHODS.size
-        AppSettings.recMethod = METHODS[i]
-        changed()
-    }
-
     fun toggle() = if (running) stop() else start()
 
     fun start() {
         if (running) return
         val base = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH-mm-ss"))
         val m = method
-        recent.clear(); partial = ""; status = "시작하는 중"
+        recent.clear(); lines.clear(); partial = ""; status = "시작하는 중"
         if (m != "text") {
             val name = "$base 녹음.wav"
             wav = WavWriter(NoteStore.file(name))
@@ -101,10 +127,12 @@ object Recorder {
                     partial = ""
                     val stamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss"))
                     recent += t; while (recent.size > 8) recent.removeAt(0)
+                    lines += t; while (lines.size > 1000) lines.removeAt(0)
                     changed()
                     if (AppSettings.sttFix && ChatGpt.signedIn) fix(t, recent.dropLast(1).takeLast(3)) { fixed ->
                         NoteStore.append(name, "- [$stamp] $fixed\n")
                         val i = recent.lastIndexOf(t); if (i >= 0 && fixed != t) { recent[i] = fixed; changed() }
+                        val j = lines.lastIndexOf(t); if (j >= 0 && fixed != t) lines[j] = fixed
                     } else NoteStore.append(name, "- [$stamp] $t\n")
                 },
                 onStatus = { s -> status = s; changed() },
@@ -112,6 +140,7 @@ object Recorder {
         } else noteFile = null
         running = true
         startedAt = System.currentTimeMillis()
+        NoteStore.invalidate()
         Hub.log("녹음 시작: ${METHOD_NAMES[m]}, ${if (useGlasses) "안경" else "폰"} 마이크")
         changed()
     }
@@ -126,6 +155,7 @@ object Recorder {
         if (partial.isNotBlank()) noteFile?.let { NoteStore.append(it, "- (끊김) $partial\n") }
         partial = ""
         status = "저장함"
+        NoteStore.invalidate()
         Hub.log("녹음 끝: ${listOfNotNull(audioFile, noteFile).joinToString(", ")}")
         changed()
     }
@@ -135,7 +165,7 @@ object Recorder {
         if (!running) return
         val stamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss"))
         noteFile?.let { NoteStore.append(it, "- [$stamp] ★ 표시\n") }
-        recent += "★ 표시 $stamp"; changed()
+        recent += "★ 표시 $stamp"; lines += "★ 표시 $stamp"; changed()
     }
 
     fun elapsedMs() = if (running) System.currentTimeMillis() - startedAt else 0L

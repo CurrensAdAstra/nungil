@@ -25,6 +25,8 @@ class Route(
         val nextDistM: Double?,
         val remainM: Double,
         val remainS: Int,
+        /** 지금 올라탄 경로 구간이 향하는 방위(도, 북=0·동=90). 구간이 없으면 null */
+        val bearing: Double? = null,
     )
 
     val points = line
@@ -67,11 +69,37 @@ class Route(
         val nxt = guideAlong.firstOrNull { it.second > along + 8 }
         val remain = (lengthM - along).coerceAtLeast(0.0)
         val remainS = if (lengthM > 0) (totalTimeS * remain / lengthM).toInt() else 0
-        return Progress(along, off, nxt?.first, nxt?.let { it.second - along }, remain, remainS)
+        val seg = hint.coerceIn(0, maxOf(0, points.size - 2))
+        val brg = if (points.size >= 2) bearing(points[seg], points[seg + 1]) else null
+        return Progress(along, off, nxt?.first, nxt?.let { it.second - along }, remain, remainS, brg)
     }
 
     companion object {
         private const val R = 6_371_000.0
+
+        /** a에서 b를 보는 방위(도, 북=0·동=90) */
+        fun bearing(a: Pair<Double, Double>, b: Pair<Double, Double>): Double {
+            val f1 = Math.toRadians(a.first); val f2 = Math.toRadians(b.first); val dl = Math.toRadians(b.second - a.second)
+            val deg = Math.toDegrees(atan2(sin(dl) * cos(f2), cos(f1) * sin(f2) - sin(f1) * cos(f2) * cos(dl)))
+            return (deg + 360) % 360
+        }
+
+        /** 두 방위의 차이(0~180도) */
+        fun angleDiff(a: Double, b: Double): Double { val d = Math.abs(a - b) % 360; return if (d > 180) 360 - d else d }
+
+        /**
+         * 이 위치 하나만 보고 경로를 벗어났다고 볼지. (두 번 이어서 그러면 경로를 다시 찾는다.)
+         *  - 위치가 부정확하면(오차 40m 이상) 판단하지 않는다
+         *  - 경로선에서 50m 넘게 떨어졌거나
+         *  - 30m 넘게 떨어진 채로 경로와 70도 넘게 엇갈린 방향으로 달리고 있을 때(잘못 꺾었거나 꺾을 곳을 지나친 경우를 일찍 알아챈다)
+         */
+        fun offRoute(p: Progress, accuracyM: Float, bearingDeg: Float?, speedMps: Float?): Boolean {
+            if (accuracyM >= 40f) return false
+            if (p.offRouteM > 50) return true
+            val rb = p.bearing ?: return false
+            if (bearingDeg == null || speedMps == null || speedMps < 4f) return false
+            return p.offRouteM > 30 && angleDiff(bearingDeg.toDouble(), rb) > 70
+        }
         fun dist(a: Pair<Double, Double>, b: Pair<Double, Double>): Double {
             val dLat = Math.toRadians(b.first - a.first); val dLon = Math.toRadians(b.second - a.second)
             val h = sin(dLat / 2) * sin(dLat / 2) + cos(Math.toRadians(a.first)) * cos(Math.toRadians(b.first)) * sin(dLon / 2) * sin(dLon / 2)
@@ -84,4 +112,26 @@ class Route(
             return x to y
         }
     }
+}
+
+/**
+ * 화면에 보일 속도(km/h). GPS 속도는 일정하게 달려도 ±1km/h씩 흔들려서, 그대로 보이면 큰 숫자 그림을 1초마다 다시 보내게 된다.
+ *  - 2km/h 이상 달라졌거나 0이 되면(멈춤) 바로 바꾼다
+ *  - 1km/h 차이는 같은 값이 세 번 이어서 올 때만 바꾼다
+ */
+class SpeedFilter {
+    var shown: Int? = null; private set
+    private var cand: Int? = null
+    private var count = 0
+
+    fun feed(raw: Int?): Int? {
+        val s = shown
+        if (raw == null || s == null || raw == 0 || Math.abs(raw - s) >= 2) { shown = raw; cand = null; count = 0; return raw }
+        if (raw == s) { cand = null; count = 0; return s }
+        if (raw == cand) count++ else { cand = raw; count = 1 }
+        if (count >= 3) { shown = raw; cand = null; count = 0 }
+        return shown
+    }
+
+    fun reset() { shown = null; cand = null; count = 0 }
 }

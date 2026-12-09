@@ -72,6 +72,9 @@ export interface Power {
   brightness?: number | null; brightnessAuto?: boolean | null; headUp?: boolean | null; headUpAngle?: number | null; wearDetect?: boolean | null; silent?: boolean | null
 }
 export interface Place { name: string; address: string; lat: number; lon: number }
+/** 앱에 저장해 둔 안경 다리 하나: 주소 끝자리와 폰 블루투스 등록(본딩) 여부 */
+export interface PairSide { tail: string; bonded: boolean; bonding: boolean }
+export interface PairInfo { left?: PairSide | null; right?: PairSide | null }
 export interface DriveState {
   running: boolean; speed?: number | null; address?: string | null; destination?: string | null
   next?: string | null; nextDist?: number | null; eta?: string | null; remainKm?: number | null; error?: string | null
@@ -85,6 +88,8 @@ export interface NungilPlugin {
   connect(): Promise<void>
   disconnect(): Promise<void>
   status(): Promise<{ status: GlassesStatus }>
+  /** 폰 블루투스 등록 상태 보기. action=pair 면 앱에 저장된 안경을 폰에 다시 등록 */
+  glassesPair(opts: { action?: 'get' | 'pair' }): Promise<PairInfo>
   showText(opts: { text: string }): Promise<void>
   updateText(opts: { text: string }): Promise<void>
   setRawLog(opts: { enabled: boolean }): Promise<void>
@@ -172,6 +177,7 @@ export interface NungilPlugin {
   addListener(e: 'counts', fn: (d: Record<string, number>) => void): Promise<PluginListenerHandle>
   addListener(e: 'message', fn: (d: { app: string; sender: string; text: string }) => void): Promise<PluginListenerHandle>
   addListener(e: 'log', fn: (d: { line: string; t: number }) => void): Promise<PluginListenerHandle>
+  addListener(e: 'pair', fn: (d: PairInfo) => void): Promise<PluginListenerHandle>
 }
 
 export const Nungil = registerPlugin<NungilPlugin>('Nungil')

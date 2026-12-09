@@ -90,6 +90,17 @@ class NungilPlugin : Plugin() {
         call.resolve(JSObject().put("status", Hub.session?.status?.name ?: "IDLE"))
     }
 
+    /** 폰 블루투스 등록(본딩) 상태 보기. action=pair 이면 앱에 저장해 둔 안경을 폰에 다시 등록한다 */
+    @PluginMethod
+    fun glassesPair(call: PluginCall) {
+        val s = Hub.session(context)
+        if (call.getString("action") == "pair") {
+            GlassesService.start(context) // 연결이 없으면 연결부터(연결 직후 등록을 묻는다). 이미 돌고 있으면 그대로
+            s.pairGlasses()
+        }
+        call.resolve(toJs(s.pairInfo()))
+    }
+
     @PluginMethod
     fun showText(call: PluginCall) {
         val text = call.getString("text") ?: return call.reject("text가 없습니다")
@@ -207,7 +218,8 @@ class NungilPlugin : Plugin() {
     @PluginMethod
     fun settingsSet(call: PluginCall) {
         AppSettings.init(context)
-        call.getString("tmapKey")?.let { AppSettings.tmapKey = it }
+        // 빈 값이면 저장된 키를 지운다
+        call.getString("tmapKey")?.let { AppSettings.tmapKey = it; if (it.isBlank()) DriveSource.keyRemoved() }
         call.getInt("addressEveryMin")?.let { AppSettings.addressEveryMin = it }
         call.getBoolean("hour24", null)?.let { AppSettings.hour24 = it; ScreenManager.invalidateFromUi() }
         call.getString("mutedApps")?.let { AppSettings.mutedApps = it.split(',').filter { s -> s.isNotBlank() }.toSet(); ScreenManager.invalidateFromUi() }

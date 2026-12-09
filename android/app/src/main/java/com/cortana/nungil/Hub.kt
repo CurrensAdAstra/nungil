@@ -19,7 +19,11 @@ object Hub {
     fun addSink(s: Sink) { sinks.add(s) }
     fun removeSink(s: Sink) { sinks.remove(s) }
     fun emit(type: String, data: Map<String, Any?>) = sinks.forEach { runCatching { it.emit(type, data) } }
-    fun log(line: String) = emit("log", mapOf("line" to line, "t" to System.currentTimeMillis()))
+    fun log(line: String) {
+        // Logcat에도 남긴다(태그 Nungil): 폰 화면이 꺼져 있으면 앱 화면 쪽 기록은 Logcat에 안 나온다
+        runCatching { android.util.Log.i("Nungil", line) }
+        emit("log", mapOf("line" to line, "t" to System.currentTimeMillis()))
+    }
 
     @Volatile var session: G2Session? = null
         private set
@@ -48,6 +52,8 @@ object Hub {
             override fun onLog(line: String) = log(line)
 
             override fun onLeftArm(ready: Boolean) { if (ready) com.cortana.nungil.audio.GlassesMic.onSessionReady() }
+
+            override fun onBondChanged() { session?.let { emit("pair", it.pairInfo()) } }
         }).also {
             session = it
             ScreenManager.start(context)

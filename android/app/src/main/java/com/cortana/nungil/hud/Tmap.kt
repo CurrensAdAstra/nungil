@@ -53,8 +53,11 @@ object Tmap {
                     val lon = num(c.getOrNull(0)) ?: continue; val lat = num(c.getOrNull(1)) ?: continue
                     num(props["totalDistance"])?.let { totalD = it.toInt() }
                     num(props["totalTime"])?.let { totalT = it.toInt() }
-                    val turn = num(props["turnType"])?.toInt() ?: 0
-                    if (turn != 200) guides += Route.Guide(lat, lon, turn, cleanDesc((props["description"] as? String).orEmpty()))
+                    // turnType이 아예 없으면 -1(번호 0은 TMAP 표에서 휴게소라 구분한다)
+                    val turn = num(props["turnType"])?.toInt() ?: -1
+                    // 출발지(200)와 알릴 것이 없는 지점(안내없음·휴게소·주의 정보)은 안내 목록에서 뺀다
+                    if (turn != 200 && !Arrows.isPassThrough(turn))
+                        guides += Route.Guide(lat, lon, turn, cleanDesc((props["description"] as? String).orEmpty()))
                 }
                 "LineString" -> {
                     for (c in arr(g["coordinates"]) ?: emptyList()) {
@@ -104,7 +107,7 @@ object TmapNotice {
 
     fun turnKind(text: String?): Arrows.Kind = when {
         text == null -> Arrows.Kind.NONE
-        "유턴" in text -> Arrows.Kind.UTURN
+        "유턴" in text || "U턴" in text -> Arrows.Kind.UTURN
         "좌회전" in text -> Arrows.Kind.LEFT
         "우회전" in text -> Arrows.Kind.RIGHT
         "왼쪽" in text -> Arrows.Kind.SLIGHT_LEFT

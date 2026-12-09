@@ -13,3 +13,6 @@ __pycache__/
 # 작업용 묶음 파일
 .m*.zip
 nungil-m*.zip
+
+# Android Studio Logcat 내보내기
+*.logcat

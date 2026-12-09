@@ -23,6 +23,7 @@ import com.cortana.nungil.data.NoteStore
 import com.cortana.nungil.data.AppSettings
 import com.cortana.nungil.hud.CalEvent
 import com.cortana.nungil.hud.Format
+import com.cortana.nungil.hud.Msg
 import com.cortana.nungil.hud.Page
 import com.cortana.nungil.hud.Lrc
 import com.cortana.nungil.hud.Layout
@@ -90,7 +91,12 @@ object ScreenManager {
         Power.onChange { invalidateLater() }
         MessageStore.onChange {
             val m = MessageStore.lastAdded
-            if (m != null && AppSettings.wakeOnMessage && m.app !in MessageStore.muted && !AppSettings.isQuiet()) wakeInternal()
+            // 새 메시지: 내용을 화면에 잠깐 띄운다(조용한 시간·안 띄울 앱은 빼고). 설정에 따라 꺼진 화면도 켠다
+            if (m != null && m.app !in MessageStore.muted && !AppSettings.isQuiet() && m !== noticed) {
+                noticed = m
+                home.showMessage(m)
+                if (AppSettings.wakeOnMessage) wakeInternal()
+            }
             invalidateLater()
         }
         MediaWatcher.onChange { invalidateLater() }
@@ -113,6 +119,9 @@ object ScreenManager {
         screen.onEnter()
         invalidate()
     }
+
+    /** 화면에 한 번 띄운 메시지(같은 알림 변화로 두 번 띄우지 않게) */
+    private var noticed: Msg? = null
 
     /** 모드마다 마지막으로 보던 화면으로 돌아간다 */
     private val lastScreen = HashMap<Int, Int>()
@@ -179,7 +188,9 @@ object ScreenManager {
     private fun checkSleep() {
         val sec = AppSettings.screenOffSec
         if (asleep || sec <= 0) return
-        if (modes[mode].key == "drive" && AppSettings.keepOnDriving) return
+        // 이동 메뉴(고르기·운전·걷기·자전거)에 들어와 있거나 원고를 자동으로 넘기는 중에는 끄지 않는다.
+        // 그 상태가 끝난 뒤에는 그때부터 다시 시간을 잰다(끝나자마자 바로 꺼지지 않게)
+        if (::home.isInitialized && home.keepAwake()) { lastActivity = System.currentTimeMillis(); return }
         if (System.currentTimeMillis() - lastActivity < sec * 1000L) return
         asleep = true
         Hub.emit("screenPage", Renderer.previewOf(Pages.blank()) + info())
@@ -217,10 +228,17 @@ object ScreenManager {
     ).joinToString("  ").ifBlank { null }
 
     private var overlayShown: String? = null
+    private var pageError: String? = null
     fun invalidate() {
         if (asleep) return
         overlayShown = overlay()
-        val page = screen.page(LocalDateTime.now())
+        // 규칙에 안 맞는 화면(번호 중복 등)은 안경에 보내지 않는다: 보내면 안경 화면 기능이 멈출 수 있다
+        val page = try { screen.page(LocalDateTime.now()) } catch (e: Exception) {
+            val why = e.message ?: e.javaClass.simpleName
+            if (why != pageError) { pageError = why; Hub.log("화면을 만들지 못했습니다: $why") }
+            return
+        }
+        pageError = null
         Hub.emit("screenPage", Renderer.previewOf(page) + info())
         Renderer.show(page)
     }
@@ -229,7 +247,9 @@ object ScreenManager {
         override fun run() {
             if (started) {
                 val timerTick = TimerStore.check()
-                if (!asleep && (screen.tick(LocalDateTime.now()) || ((timerTick || Recorder.running || ActivityTracker.active) && overlay() != overlayShown))) invalidate()
+                // tick도 화면을 만들어 본다 → 만들다 실패해도 앱이 죽지 않게(다시 그리기에서 이유를 한 번 남긴다)
+                val changed = try { screen.tick(LocalDateTime.now()) } catch (e: Exception) { true }
+                if (!asleep && (changed || ((timerTick || Recorder.running || ActivityTracker.active) && overlay() != overlayShown))) invalidate()
                 checkSleep()
             }
             main.postDelayed(this, 500)
@@ -340,8 +360,10 @@ class MusicScreen : Screen {
 class DriveScreen : Screen {
     override val title = "운전"
     private var lastKey = ""
-    private fun key(now: LocalDateTime) = "${now.minute}|${DriveSource.snapshot(now).hashCode()}"
-    override fun page(now: LocalDateTime): Page { lastKey = key(now); return Pages.driveHome(now, DriveSource.snapshot(now), Power.batts(), ScreenManager.overlay(), Env.weather()) }
+    /** 방금 온 메시지(홈 화면이 넣어 준다). 길안내를 가리지 않게 목적지 줄과 주소 줄만 잠깐 빌려 보여 준다 */
+    var notice: Pages.Notice? = null
+    private fun key(now: LocalDateTime) = "${now.minute}|${DriveSource.snapshot(now).hashCode()}|${notice.hashCode()}"
+    override fun page(now: LocalDateTime): Page { lastKey = key(now); return Pages.driveHome(now, DriveSource.snapshot(now), Power.batts(), ScreenManager.overlay(), Env.weather(), notice) }
     override fun tick(now: LocalDateTime) = key(now) != lastKey
     override fun onEnter() { DriveSource.refreshAddress(true) }
     override fun onCommand(c: Command): Boolean = when (c) {
@@ -389,24 +411,34 @@ class TranslateScreen : Screen {
     }
 }
 
-/** 녹음: 오른쪽 탭 시작·끝, 스와이프 방식 바꾸기(대기 중), 왼쪽 탭 ★ 표시(녹음 중). 다른 모드로 가도 녹음은 계속된다. */
+/**
+ * 녹음: 오른쪽 탭 시작·끝. 방식(기본 소리+받아쓰기)은 폰 앱에서만 바꾼다.
+ * 스와이프 = 녹음 내용 확인: 받아쓰는 중에는 앞 내용을 한 쪽씩 거슬러 보고, 그 밖에는(대기·소리만) 홈 화면이 지난 녹음 목록을 연다.
+ * 왼쪽 탭은 나가기(다른 화면으로 가도 녹음은 계속된다).
+ */
 class RecordScreen : Screen {
     override val title = "녹음"
     private var lastKey = ""
-    private fun key(): String { val r = Recorder; return "${r.running}|${r.elapsedMs() / 1000}|${r.method}|${r.recent.size}|${r.partial}|${r.status}|${(r.level / 6).toInt()}|${r.receiving}" }
-    override fun page(now: LocalDateTime): Page {
-        lastKey = key()
+    /** 받아쓰는 중에 거슬러 올라가 보고 있는 끝 줄(null = 지금 내용을 따라감) */
+    private var viewEnd: Int? = null
+    private fun key(): String { val r = Recorder; return "${r.running}|${r.elapsedMs() / 1000}|${r.method}|${r.lines.size}|${r.recent.lastOrNull()}|${r.partial}|${r.status}|${(r.level / 6).toInt()}|${r.receiving}|$viewEnd" }
+    private fun rec(): Pages.Rec {
         val r = Recorder
-        val rec = Pages.Rec(r.running, r.method, r.useGlasses, r.elapsedMs(), r.level, r.receiving, r.recent.takeLast(5), r.partial, r.status,
-            (r.noteFile ?: r.audioFile))
+        if (!r.running) viewEnd = null
+        return Pages.Rec(r.running, r.method, r.useGlasses, r.elapsedMs(), r.level, r.receiving, r.lines.toList(), r.partial, r.status,
+            (r.noteFile ?: r.audioFile), viewEnd)
+    }
+    override fun page(now: LocalDateTime): Page {
+        val rec = rec()
+        lastKey = key()
         return Pages.record(now, rec, Power.batts(), ScreenManager.overlay())
     }
     override fun tick(now: LocalDateTime) = key() != lastKey
     override fun onCommand(c: Command): Boolean = when (c) {
-        Command.SELECT, Command.TOGGLE -> { Recorder.toggle(); true }
-        Command.PREV -> { Recorder.cycleMethod(-1); true }
-        Command.NEXT -> { Recorder.cycleMethod(1); true }
-        Command.BACK -> { if (Recorder.running) { Recorder.mark(); true } else false }
+        Command.SELECT, Command.TOGGLE -> { viewEnd = null; Recorder.toggle(); true }
+        Command.PREV, Command.NEXT ->
+            if (Recorder.running && Recorder.method != "audio") { viewEnd = Pages.recordScroll(rec(), if (c == Command.PREV) -1 else 1); true }
+            else false   // 홈 화면이 지난 녹음 목록을 연다
         else -> false
     }
 }
@@ -427,7 +459,11 @@ class HomeScreen(private val ctx: Context) : Screen {
     private sealed class Level
     private class ListLevel(val key: String) : Level() { var cursor = 0 }
     private class DetailLevel(val title: String, val lines: List<String>, val onTap: (() -> Unit)? = null, val tapHint: String = "") : Level() { var page = 0 }
-    private class PrompterLevel(val name: String, val text: String) : Level() { var line = 0; var auto = false; var lastStep = 0L }
+    private class PrompterLevel(val name: String, val text: String) : Level() {
+        var line = 0; var auto = false; var lastStep = 0L
+        /** 화면 폭에 맞춰 줄바꿈한 원고 */
+        val lines: List<String> by lazy { text.split('\n').flatMap { if (it.isBlank()) listOf("") else Layout.wrap(it, Pages.FULL_INNER) } }
+    }
     /** 예전 모드 화면(음악·운전·타이머·번역·녹음)을 그대로 띄운다 */
     private class LiveLevel(val key: String, val screen: Screen) : Level()
     /** 이동: 운전·걷기·자전거 큰 그림 고르기 */
@@ -444,6 +480,44 @@ class HomeScreen(private val ctx: Context) : Screen {
     )
     /** 어느 카드에 속하는지(위치 점 맞추기) */
     private val liveCard = mapOf("music" to "music", "drive" to "move", "activity" to "move", "timer" to "timer", "translate" to "translate", "record" to "record")
+
+    // ── 방금 온 메시지를 잠깐 띄우기 ──
+    private var notice: Msg? = null
+    private var noticeUntil = 0L
+
+    /** 새 메시지가 왔다(ScreenManager가 부른다). 원고를 자동으로 넘기는 중에는 띄우지 않는다 */
+    fun showMessage(m: Msg) {
+        val top = stack.lastOrNull()
+        if (top is PrompterLevel && top.auto) return
+        notice = m
+        // 읽을 시간: 8초 + 글자 수만큼(최대 20초)
+        noticeUntil = System.currentTimeMillis() + (8_000L + m.text.length * 60L).coerceAtMost(20_000L)
+    }
+    private fun activeNotice(): Msg? = notice?.takeIf { System.currentTimeMillis() < noticeUntil }
+    private fun Msg.asNotice() = Pages.Notice(app, sender, text)
+    private fun messageDetail(m: Msg) = detail("${m.app} · ${m.sender}", "${Format.ago(m.time, LocalDateTime.now())}\n\n${m.text}")
+
+    /** 이동 메뉴에 속한 화면(운전, 걷기·자전거) */
+    private val moveLives = setOf("drive", "activity")
+
+    /**
+     * 화면을 끄면 안 되는 상태:
+     *  - 원고를 자동으로 넘기는 중
+     *  - 이동 메뉴(고르기·운전·걷기·자전거)에 들어와 있을 때(폰 앱 설정 "이동 중에는 항상 켜기", 기본 켜짐)
+     */
+    fun keepAwake(): Boolean {
+        val top = stack.lastOrNull() ?: return false
+        if (top is PrompterLevel && top.auto) return true
+        return AppSettings.keepOnDriving && stack.any { it is ChooserLevel || (it is LiveLevel && it.key in moveLives) }
+    }
+
+    /** 한동안 입력이 없어도 일상으로 돌아가지 않고 계속 띄워 두는 화면 */
+    private fun stays(l: Level): Boolean = when (l) {
+        is LiveLevel -> l.key in setOf("drive", "translate", "record", "music", "activity")
+        is PrompterLevel -> l.auto
+        is ChooserLevel -> AppSettings.keepOnDriving
+        else -> false
+    }
 
     val level: String get() = when (val t = stack.lastOrNull()) {
         null -> "home"; is ListLevel -> "list"; is DetailLevel -> "detail"; is PrompterLevel -> "prompter"; is LiveLevel -> "live:${t.key}"; is ChooserLevel -> "chooser"
@@ -545,12 +619,27 @@ class HomeScreen(private val ctx: Context) : Screen {
                 tr.lines.lastOrNull()?.let { it.refined ?: it.quick }?.takeIf { it.isNotBlank() }?.let { "▶ $it" },
             ), live = "translate"),
             Card("record", "◆ 녹음", if (Recorder.running) listOfNotNull("● " + Pages.mmss(Recorder.elapsedMs()) + "  " + (Recorder.METHOD_NAMES[Recorder.method] ?: ""), Recorder.recent.lastOrNull())
-                else listOf("대기 · ${Recorder.METHOD_NAMES[Recorder.method]}", "${if (Recorder.useGlasses) "안경" else "폰"} 마이크"), live = "record"),
+                else listOf("대기 · ${Recorder.METHOD_NAMES[Recorder.method]}", "${if (Recorder.useGlasses) "안경" else "폰"} 마이크"), live = "record") { recordItems() },
             Card("prompter", "◆ 텔레프롬프터", if (scripts.isEmpty()) listOf("원고 없음", "폰 앱 노트 탭에서 원고를 넣으세요") else scripts.take(4).map { "□ ${it.first}" }) {
                 Scripts.list().map { (name, text) -> Item(name, open = { PrompterLevel(name, text) }) }.ifEmpty { listOf(Item("원고 없음 · 폰 앱에서 넣기")) }
             },
         )
     }
+
+    /** 녹음 화면에서 스와이프하면 여는 목록: 저장된 녹음·받아쓰기(새것부터). 오른쪽 탭으로 내용을 본다 */
+    private fun recordItems(): List<Item> = NoteStore.sessions().take(40).map { s ->
+        val now = Recorder.running && (s.note != null && s.note == Recorder.noteFile || s.audio != null && s.audio == Recorder.audioFile)
+        Item(Format.recLabel(s.name, s.seconds, s.preview, now), open = {
+            val head = listOfNotNull(
+                if (now) "● 지금 녹음 중" else null,
+                s.seconds?.let { "소리 ${Format.mmss(it * 1000)}" },
+                if (s.note != null) "받아쓰기" else null,
+            ).joinToString(" · ")
+            val body = s.note?.let { Format.noteText(NoteStore.read(it)) }?.takeIf { it.isNotBlank() }
+                ?: if (s.note == null) "받아쓴 내용이 없어요(소리만 녹음).\n소리는 폰 앱 노트 탭에서 들을 수 있습니다." else "아직 받아쓴 내용이 없어요."
+            detail("녹음 ${Format.recStamp(s.name)}", "$head\n\n$body")
+        })
+    }.ifEmpty { listOf(Item("저장된 녹음이 없어요")) }
 
     private fun bar(pos: Long, dur: Long, cells: Int): String {
         val f = if (dur > 0) (pos.toDouble() / dur * cells).toInt().coerceIn(0, cells) else 0
@@ -562,7 +651,7 @@ class HomeScreen(private val ctx: Context) : Screen {
         if (DriveSource.destination != null || DriveSource.tmapActive) {
             val d = DriveSource.snapshot(now)
             out += "운전 → ${d.destination}"
-            out += listOfNotNull(d.nextDistanceM?.let { Pages.distText(it) + " 앞" }, d.nextText).joinToString(" ")
+            out += if (d.offRoute) "경로 다시 찾는 중" else listOfNotNull(d.nextDistanceM?.let { Pages.distText(it) + " 앞" }, d.nextText).joinToString(" ")
             d.etaText?.let { out += "도착 $it" }
         }
         if (ActivityTracker.active) out += ActivityTracker.cardLines().take(2)
@@ -583,10 +672,15 @@ class HomeScreen(private val ctx: Context) : Screen {
     /** (비교용 글, 화면) */
     private fun render(now: LocalDateTime): Pair<String, Page> {
         val bat = Power.batts(); val ov = ScreenManager.overlay()
+        // 방금 온 메시지: 홈과 운전 화면은 그 화면 안에서 보여 주고(글만 바뀜), 나머지 화면에서는 잠깐 화면 전체로 띄운다
+        val n = activeNotice()
+        val drive = stack.lastOrNull().let { it is LiveLevel && it.key == "drive" }
+        (lives["drive"] as? DriveScreen)?.notice = if (drive) n?.asNotice() else null
+        if (n != null && stack.isNotEmpty() && !drive) return "notice|${n.key}|${n.text}|$ov" to Pages.noticePage(n.asNotice(), bat, ov)
         when (val top = stack.lastOrNull()) {
             null -> {
                 val cs = cards(now); val i = current(cs); cardKey = cs[i].key
-                val panel = Pages.Panel(cs[i].title, "", cs[i].summary, "")
+                val panel = if (n != null) Pages.noticePanel(n.asNotice()) else Pages.Panel(cs[i].title, "", cs[i].summary, "")
                 return "home|$i|$panel|$ov|${Env.line()}" to Pages.home(now, MessageStore.counts, MediaWatcher.nowPlaying(), panel, bat, ov,
                     Env.weather(), Pages.eventLines(now, events).size, i, cs.size)
             }
@@ -612,7 +706,7 @@ class HomeScreen(private val ctx: Context) : Screen {
                 return "live|${top.key}|${pg.plain()}|$ov" to pg
             }
             is PrompterLevel -> {
-                val all = top.text.split('\n').flatMap { if (it.isBlank()) listOf("") else Layout.wrap(it, W_FULL + 20) }
+                val all = top.lines
                 val rows = Pages.FULL_ROWS
                 top.line = top.line.coerceIn(0, maxOf(0, all.size - 1))
                 val lines = all.drop(top.line).take(rows)
@@ -625,14 +719,26 @@ class HomeScreen(private val ctx: Context) : Screen {
 
     override fun tick(now: LocalDateTime): Boolean {
         refreshEvents()
-        // 자동 일상 복귀: 확대·자세히에서 한동안 입력이 없으면(운전·번역·녹음·음악 화면과 자동 넘김 중인 원고는 빼고)
+        val t = System.currentTimeMillis()
+        if (notice != null && t >= noticeUntil) notice = null       // 띄워 둔 메시지 시간이 끝남 → 아래 비교에서 다시 그린다
+        // 자동 일상 복귀: 확대·자세히에서 한동안 입력이 없으면 돌아간다. 계속 띄워 두는 화면(운전·번역·녹음·음악·걷기,
+        // 자동 넘김 중인 원고, 이동 고르기)은 그대로 두고, 그 화면이 끝난 뒤에는 그때부터 다시 시간을 잰다.
         val sec = AppSettings.homeReturnSec
         val top = stack.lastOrNull()
-        val keep = (top is LiveLevel && top.key in setOf("drive", "translate", "record", "music", "activity")) || (top is PrompterLevel && top.auto)
-        if (top != null && sec > 0 && !keep && System.currentTimeMillis() - lastInput > sec * 1000L) { closeAll(); return true }
+        if (top != null && stays(top)) lastInput = t
+        else if (top != null && sec > 0 && t - lastInput > sec * 1000L) {
+            // 아래에 계속 띄워 두는 화면이 있으면(운전 위에서 메시지를 열었거나, 녹음 위에서 지난 녹음을 봤을 때) 거기까지만 돌아간다
+            while (stack.isNotEmpty() && !stays(stack.last())) pop()
+            lastInput = t
+            return true
+        }
         if (top is LiveLevel && top.screen.tick(now)) return true
         (stack.lastOrNull() as? PrompterLevel)?.let { p ->
-            if (p.auto && System.currentTimeMillis() - p.lastStep > AppSettings.prompterSec * 1000L) { p.lastStep = System.currentTimeMillis(); p.line++ }
+            if (p.auto && t - p.lastStep > AppSettings.prompterSec * 1000L) {
+                p.lastStep = t
+                // 마지막 줄까지 올렸으면 자동 넘김을 끝낸다(그때부터는 보통 화면처럼 시간이 지나면 일상으로 돌아가고 꺼진다)
+                if (p.line >= p.lines.size - 1) { p.auto = false; lastInput = t } else p.line++
+            }
         }
         return "${now.minute}|${Env.line()}|${render(now).first}" != lastSig
     }
@@ -640,6 +746,15 @@ class HomeScreen(private val ctx: Context) : Screen {
     override fun onCommand(c: Command): Boolean {
         val now = LocalDateTime.now()
         lastInput = System.currentTimeMillis()
+        // 방금 온 메시지가 떠 있을 때: 오른쪽 탭 = 메시지 전체 보기, 왼쪽 탭 = 닫기, 스와이프 = 닫고 하던 일 계속
+        val shownMsg = activeNotice()
+        if (shownMsg != null) {
+            notice = null
+            val whole = stack.isNotEmpty() && !stack.last().let { it is LiveLevel && it.key == "drive" }   // 화면 전체로 띄운 경우
+            if (c == Command.SELECT || c == Command.TOGGLE) { stack += messageDetail(shownMsg); return true }
+            if (c == Command.BACK) return true
+            if (whole && (c == Command.PREV || c == Command.NEXT)) return true
+        }
         if (c == Command.ZOOM && stack.isNotEmpty()) { closeAll(); return true } // 리모컨 "확대 ↔ 일상": 일상으로
         when (val top = stack.lastOrNull()) {
             null -> {
@@ -690,7 +805,13 @@ class HomeScreen(private val ctx: Context) : Screen {
                 else -> false
             }
             // 예전 모드 화면: 왼쪽 탭은 늘 "나오기", 나머지는 그 화면이 쓴다
-            is LiveLevel -> return if (c == Command.BACK) { pop(); true } else top.screen.onCommand(c)
+            is LiveLevel -> {
+                if (c == Command.BACK) { pop(); return true }
+                val used = top.screen.onCommand(c)
+                // 녹음 화면의 스와이프: 화면이 쓰지 않으면(받아쓰는 중이 아니면) 지난 녹음 목록을 연다
+                if (!used && top.key == "record" && (c == Command.PREV || c == Command.NEXT)) { stack += ListLevel("record"); return true }
+                return used
+            }
             is PrompterLevel -> return when (c) {
                 Command.NEXT -> { top.line += 3; true }
                 Command.PREV -> { top.line = maxOf(0, top.line - 3); true }

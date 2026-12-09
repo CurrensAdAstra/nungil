@@ -52,10 +52,12 @@ object Renderer {
 
     private fun apply(s: G2Session, page: Page, done: () -> Unit) {
         val steps = ArrayList<(next: (Boolean) -> Unit) -> Unit>()
+        val what = ArrayList<String>() // 단계 이름(실패했을 때 로그에 남긴다)
         val prev = shown
         val rebuild = prev == null || prev.layoutKey != page.layoutKey || captureShown != com.cortana.nungil.data.AppSettings.captureOff
         if (rebuild) {
             shownImages.clear()
+            what += "배치(글 ${page.texts.size}·그림 ${page.images.size})"
             steps += { next ->
                 val m = s.nextMagic()
                 val pb = EvenHub.rebuildPage(page.texts.map(::spec), page.images.map { EvenHub.ImageSpec(it.id, it.name, EvenHub.Box(it.x, it.y, it.w, it.h)) }, m)
@@ -65,6 +67,7 @@ object Renderer {
             for (t in page.texts) {
                 val old = prev!!.texts.firstOrNull { it.name == t.name }
                 if (old?.text == t.text) continue
+                what += "글 ${t.name}"
                 steps += { next ->
                     val m = s.nextMagic()
                     s.sendPb(Envelope.SID_EVENHUB, EvenHub.textUpgrade(t.id, t.name, t.text.take(1900), m), m) { next(it != null) }
@@ -75,26 +78,29 @@ object Renderer {
             val fp = img.bitmap.fingerprint()
             if (shownImages[img.name] == fp) continue
             if (img.name !in warmed) {
+                what += "그림 ${img.name} 준비"
                 steps += { next -> stream(s, img, Bitmap4(img.w, img.h)) { next(true) } } // 버려지는 첫 전송
                 warmed += img.name
             }
+            what += "그림 ${img.name}(${img.w}x${img.h})"
             steps += { next -> stream(s, img, img.bitmap) { ok -> if (ok) shownImages[img.name] = fp; next(ok) } }
         }
-        run(steps, 0) { ok ->
-            if (ok) {
+        run(steps, 0) { failedAt ->
+            if (failedAt < 0) {
                 shown = page
                 captureShown = com.cortana.nungil.data.AppSettings.captureOff
             } else {
                 shown = null // 다음에 처음부터 다시 배치
-                Hub.log("안경 화면 갱신 일부 실패 → 다음에 다시 배치")
+                Hub.log("안경 화면 갱신 실패: ${what.getOrNull(failedAt) ?: "?"} 응답 없음 → 다음에 다시 배치")
             }
             done()
         }
     }
 
-    private fun run(steps: List<(next: (Boolean) -> Unit) -> Unit>, i: Int, done: (Boolean) -> Unit) {
-        if (i >= steps.size) { done(true); return }
-        steps[i] { ok -> main.post { if (ok) run(steps, i + 1, done) else done(false) } }
+    /** 단계를 차례로 실행한다. done(-1) = 모두 성공, done(i) = i번째 단계에서 실패 */
+    private fun run(steps: List<(next: (Boolean) -> Unit) -> Unit>, i: Int, done: (Int) -> Unit) {
+        if (i >= steps.size) { done(-1); return }
+        steps[i] { ok -> main.post { if (ok) run(steps, i + 1, done) else done(i) } }
     }
 
     /** 이미지 하나를 BMP 조각으로 보낸다. 응답 누락은 3번까지 봐준다(gotchas). */

@@ -1,6 +1,6 @@
 // 눈길 폰 화면. 안경 렌즈 미리보기가 중심이고, 나머지는 조용하게.
 import { Capacitor } from '@capacitor/core'
-import { COMMAND_NAMES, EVENT_NAMES, GESTURE_NAMES, Nungil, SOURCE_NAMES, type Command, type DriveState, type Power, type TimerState, type TranslateState, type RecorderState, type NoteItem, type AsrModels, type ChatGptState, type GTasksState, type GlassesStatus, type PagePreview, type PermAlias, type Place, type ScreenInfo } from './nungil'
+import { COMMAND_NAMES, EVENT_NAMES, GESTURE_NAMES, Nungil, SOURCE_NAMES, type Command, type DriveState, type Power, type TimerState, type TranslateState, type RecorderState, type NoteItem, type AsrModels, type ChatGptState, type GTasksState, type GlassesStatus, type PagePreview, type PairInfo, type PermAlias, type Place, type ScreenInfo } from './nungil'
 import { DEMO_BAT, DEMO_CLOCK, DEMO_RAIL, DEMO_WX } from './demo'
 import './fonts.css'
 import './style.css'
@@ -109,6 +109,7 @@ $('#app').innerHTML = `
       <button id="rec-mark" class="ghost" disabled>★ 표시</button>
     </div>
     <p id="rec-status" class="hint"></p>
+    <p class="hint">녹음 방식은 여기서만 바꿉니다(기본은 소리+받아쓰기). 안경에서는 오른쪽 탭으로 시작·끝, 스와이프로 녹음 내용을 봅니다: 받아쓰는 중에는 앞 내용을 넘겨 보고, 그 밖에는 지난 녹음 목록이 열립니다.</p>
   </div>
 
   <dl class="gestures-legend" id="legend"></dl>
@@ -259,6 +260,11 @@ $('#app').innerHTML = `
     <label class="item"><span>방해 금지</span><input type="checkbox" id="gl-silent" class="switch" /></label>
     <p class="item-note hint" id="gl-note">안경을 연결하면 지금 값을 읽어 옵니다.</p>
   </div>
+  <div class="group" style="margin-top:10px">
+    <div class="item"><span><span class="label">폰 블루투스 등록</span><br><span class="hint" id="pair-state">확인 중</span></span>
+      <button id="pair-btn" class="small">다시 등록</button></div>
+    <p class="item-note hint">폰 블루투스 설정에서 안경 등록을 지우면 안경이 30초쯤마다 연결을 끊습니다. "다시 등록"을 누르고, 폰에 뜨는 등록 요청을 오른쪽·왼쪽 다리 한 번씩 허용하세요.</p>
+  </div>
 
   <h3>화면</h3>
   <div class="group">
@@ -270,8 +276,8 @@ $('#app').innerHTML = `
       <select id="home-return"><option value="0">안 돌아감</option><option value="10">10초 뒤</option><option value="20">20초 뒤</option><option value="30">30초 뒤</option><option value="60">1분 뒤</option></select></label>
     <label class="item"><span>텔레프롬프터 자동 넘김</span>
       <select id="prompter-sec"><option value="1">1초에 한 줄</option><option value="2">2초에 한 줄</option><option value="3">3초에 한 줄</option><option value="4">4초에 한 줄</option><option value="6">6초에 한 줄</option></select></label>
-    <label class="item"><span>운전 중에는 항상 켜기</span><input type="checkbox" id="keep-drive" class="switch" /></label>
-    <p class="item-note hint">꺼진 뒤 첫 터치는 화면을 켜기만 합니다. 운전 중 꺾을 곳 300m 앞, 타이머가 끝날 때는 저절로 켜집니다.</p>
+    <label class="item"><span>이동 메뉴에서는 항상 켜기</span><input type="checkbox" id="keep-drive" class="switch" /></label>
+    <p class="item-note hint">이동 메뉴 = 운전·걷기·자전거와 그 고르기 화면. 켜 두면 이 화면들에서는 꺼지지도, 일상으로 돌아가지도 않습니다. 텔레프롬프터는 자동으로 넘기는 동안 늘 켜져 있습니다. 꺼진 뒤 첫 터치는 화면을 켜기만 하고, 운전 중 꺾을 곳 300m 앞·타이머가 끝날 때는 저절로 켜집니다.</p>
   </div>
 
   <h3>알림</h3>
@@ -281,7 +287,7 @@ $('#app').innerHTML = `
     <div class="item"><span>조용한 시간</span>
       <span class="range-pair"><input type="time" id="quiet-a" /> ~ <input type="time" id="quiet-b" /></span>
     </div>
-    <p class="item-note hint">조용한 시간에는 메시지가 와도 화면을 켜지 않습니다. 개수는 계속 셉니다. 둘 다 비우면 꺼집니다.</p>
+    <p class="item-note hint">새 메시지가 오면 보낸 사람과 내용을 안경에 잠깐 띄웁니다(오른쪽 탭: 전체 보기, 왼쪽 탭: 닫기. 운전 화면에서는 두 줄만, 텔레프롬프터 자동 넘김 중에는 안 띄움). 조용한 시간에는 메시지가 와도 화면을 켜지도 띄우지도 않습니다. 개수는 계속 셉니다. 둘 다 비우면 꺼집니다.</p>
   </div>
 
   <h3>터치 동작</h3>
@@ -324,6 +330,7 @@ $('#app').innerHTML = `
     <form id="tmap-form" class="item">
       <input id="tmap-key" type="password" placeholder="TMAP appKey" autocomplete="off" spellcheck="false" />
       <button class="primary small">저장</button>
+      <button type="button" id="tmap-clear" class="ghost small" hidden>지우기</button>
     </form>
     <p class="item-note hint" id="tmap-state"></p>
     <label class="item"><span>현재 주소 갱신</span>
@@ -347,18 +354,19 @@ $('#app').innerHTML = `
 `
 
 // ── 공통 ──
-const time = () => new Date().toLocaleTimeString('ko-KR', { hour12: false })
-function feed(sel: string, text: string, cls = '', max = 120) {
+const time = (at?: number) => (at ? new Date(at) : new Date()).toLocaleTimeString('ko-KR', { hour12: false })
+/** at: 일이 실제로 일어난 시각(ms). 폰 화면이 꺼져 있다가 한꺼번에 받아도 시각이 뭉치지 않게 한다 */
+function feed(sel: string, text: string, cls = '', max = 120, at?: number) {
   const ul = $(sel)
   const li = document.createElement('li')
-  const t = document.createElement('time'); t.textContent = time()
+  const t = document.createElement('time'); t.textContent = time(at)
   const s = document.createElement('span'); s.textContent = text
   li.append(t, s)
   if (cls) li.className = cls
   ul.prepend(li)
   while (ul.children.length > max) ul.lastElementChild?.remove()
 }
-const log = (s: string, cls = '') => feed('#log', s, cls, 300)
+const log = (s: string, cls = '', at?: number) => feed('#log', s, cls, 300, at)
 let toastTimer = 0
 function toast(msg: string, bad = false) {
   let el = document.querySelector<HTMLDivElement>('.toast')
@@ -563,6 +571,8 @@ async function refreshSettings() {
   if (!Capacitor.isNativePlatform()) { renderGestures(); return }
   const st = await Nungil.settingsGet()
   $('#tmap-state').textContent = st.tmapKeySet ? `저장된 키 …${st.tmapKeyTail}` : '키가 없으면 목적지 검색과 길안내를 못 합니다. SK open API 콘솔에서 TMAP 앱 키를 받아 넣으세요.'
+  $('#tmap-clear').hidden = !st.tmapKeySet
+  void Nungil.glassesPair({}).then(showPair).catch(() => {})
   $<HTMLSelectElement>('#addr-every').value = String(st.addressEveryMin)
   $<HTMLSelectElement>('#off-sec').value = String(st.screenOffSec)
   $<HTMLInputElement>('#keep-drive').checked = st.keepOnDriving
@@ -626,7 +636,7 @@ const LIVE_VERB: Record<string, Partial<Record<Command, string>>> = {
   drive: { SELECT: '주소 바로 갱신' },
   timer: { SELECT: '시작·멈춤', PREV: '+1분', NEXT: '−1분' },
   activity: { SELECT: '기록 끝내기' },
-  record: { SELECT: '녹음 시작·끝', PREV: '방식 바꾸기', NEXT: '방식 바꾸기' },
+  record: { SELECT: '녹음 시작·끝', PREV: '녹음 내용 보기', NEXT: '녹음 내용 보기' },
   translate: { SELECT: '멈춤·계속', PREV: '말하는 쪽 바꾸기', NEXT: '말하는 쪽 바꾸기' },
 }
 async function renderLegend() {
@@ -686,6 +696,25 @@ $<HTMLInputElement>('#gl-angle').onchange = headNow
 $<HTMLInputElement>('#gl-wear').onchange = (e) => glassesSet('wear', (e.target as HTMLInputElement).checked)
 $<HTMLInputElement>('#gl-silent').onchange = (e) => glassesSet('silent', (e.target as HTMLInputElement).checked)
 
+// ── 폰 블루투스 등록(본딩): 앱에 저장해 둔 안경을 폰에 다시 등록 ──
+function showPair(p: PairInfo) {
+  const one = (name: string, s?: { tail: string; bonded: boolean; bonding: boolean } | null) =>
+    s ? `${name} …${s.tail} ${s.bonded ? '등록됨' : s.bonding ? '등록하는 중' : '등록 안 됨'}` : `${name} 없음`
+  const saved = !!(p.left && p.right)
+  const done = saved && p.left!.bonded && p.right!.bonded
+  $('#pair-state').textContent = p.left || p.right ? `${one('오른쪽', p.right)} · ${one('왼쪽', p.left)}` : '저장된 안경이 없습니다. 안경 탭에서 먼저 연결하세요.'
+  const b = $<HTMLButtonElement>('#pair-btn')
+  b.textContent = done ? '등록됨' : '다시 등록'
+  b.disabled = done || !saved
+}
+$('#pair-btn').onclick = async () => {
+  try {
+    await need(['ble', 'notifications'])
+    showPair(await Nungil.glassesPair({ action: 'pair' }))
+    toast('폰에 뜨는 등록 요청을 허용해 주세요(오른쪽·왼쪽 한 번씩)')
+  } catch (e) { fail(e) }
+}
+
 // ── 배터리(폰 화면도 안경처럼 칸으로) ──
 function showPower(p: Power) {
   const set = (k: string, v: number | null | undefined, ch: boolean | null | undefined, note = '') => {
@@ -709,6 +738,12 @@ $('#tmap-form').onsubmit = async (e) => {
   await Nungil.settingsSet({ tmapKey: k }).catch(fail)
   $<HTMLInputElement>('#tmap-key').value = ''
   toast('TMAP 키를 저장했습니다')
+  await refreshSettings()
+}
+$('#tmap-clear').onclick = async () => {
+  if (!confirm('저장된 TMAP 키를 지울까요? 눈길 자체 길안내와 목적지 검색을 쓸 수 없게 됩니다.')) return
+  await Nungil.settingsSet({ tmapKey: '' }).catch(fail)
+  toast('TMAP 키를 지웠습니다')
   await refreshSettings()
 }
 $<HTMLSelectElement>('#addr-every').onchange = (e) =>
@@ -1169,7 +1204,8 @@ async function listen() {
   await Nungil.addListener('keyLearned', (d) => { toast(`${d.name} 버튼을 "${COMMAND_NAMES[d.command]}"에 지정했습니다`); void refreshKeymap() })
   await Nungil.addListener('gesture', (d) => feed('#events', `${GESTURE_NAMES[d.gesture] ?? d.gesture} → ${COMMAND_NAMES[d.command]}  [${d.kind ?? '?'}]`, 'cmd'))
   await Nungil.addListener('asrModels', (a) => { if (!$('#tab-settings').hidden) showModels(a) })
-  await Nungil.addListener('log', (d) => log(d.line))
+  await Nungil.addListener('log', (d) => log(d.line, '', d.t))
+  await Nungil.addListener('pair', showPair)
   await Nungil.addListener('glasses', (d) => {
     if (d.kind === 'ack') return
     const what = d.type !== undefined ? EVENT_NAMES[d.type] ?? `type ${d.type}` : d.kind

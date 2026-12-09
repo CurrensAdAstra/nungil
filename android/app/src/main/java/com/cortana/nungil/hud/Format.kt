@@ -82,4 +82,58 @@ object Format {
 
     fun mmss(ms: Long): String { val s = maxOf(0, ms / 1000); return "%d:%02d".format(s / 60, s % 60) }
 
+    // ── 녹음 내용 보기(안경에서 지난 녹음·받아쓰기를 넘겨 보기) ──
+    private val REC_BASE = Regex("""^(\d{4})-(\d\d)-(\d\d) (\d\d)-(\d\d)-(\d\d)""")
+    /** 받아쓰기 노트의 한 줄: "- [23:10:05] 문장" */
+    private val NOTE_LINE = Regex("""^- \[(\d\d:\d\d):\d\d\] (.*)$""")
+    private val NOTE_STAMP = Regex("""^\d\d:\d\d """)
+
+    /** 녹음 파일 이름에서 시작 시각 부분("2026-12-08 23-10-05"). 그런 모양이 아니면 null */
+    fun recBase(fileName: String): String? = REC_BASE.find(fileName)?.value
+
+    /** "2026-12-08 23-10-05 받아쓰기.md" → "12/8 23:10" (모양이 다르면 확장자만 뗀 이름) */
+    fun recStamp(fileName: String): String {
+        val m = REC_BASE.find(fileName) ?: return fileName.substringBeforeLast('.')
+        val g = m.groupValues
+        return "${g[2].toInt()}/${g[3].toInt()} ${g[4]}:${g[5]}"
+    }
+
+    /** 목록 한 줄: "12/8 23:10 · 3:12 · 첫 문장…" (소리 길이·첫 문장은 있을 때만, 받아쓴 것이 없으면 "소리만") */
+    fun recLabel(fileName: String, audioSeconds: Long?, preview: String?, recordingNow: Boolean = false): String =
+        listOfNotNull(
+            (if (recordingNow) "● " else "") + recStamp(fileName),
+            audioSeconds?.let { mmss(it * 1000) },
+            preview?.takeIf { it.isNotBlank() } ?: (if (audioSeconds != null) "소리만" else null),
+        ).joinToString(" · ")
+
+    /**
+     * 받아쓰기 노트(.md) → 안경에 보여 줄 글.
+     *  "# 받아쓰기 …" 제목 줄은 빼고, "- [23:10:05] 문장" → "23:10 문장", "## 정리" → "◆ 정리", "### 요약" → "■ 요약", 굵게(**)는 푼다.
+     */
+    fun noteText(md: String): String {
+        val out = ArrayList<String>()
+        var first = true
+        for (raw in md.split('\n')) {
+            val l = raw.trimEnd()
+            if (first && l.startsWith("# ")) { first = false; continue }
+            if (l.isNotBlank()) first = false
+            val stamped = NOTE_LINE.find(l)
+            val t = when {
+                stamped != null -> "${stamped.groupValues[1]} ${stamped.groupValues[2]}"
+                l.startsWith("### ") -> "■ " + l.substring(4)
+                l.startsWith("## ") -> "◆ " + l.substring(3)
+                l.startsWith("# ") -> "◆ " + l.substring(2)
+                l.startsWith("- ") -> "· " + l.substring(2)
+                else -> l
+            }.replace("**", "")
+            if (t.isBlank() && (out.isEmpty() || out.last().isBlank())) continue   // 빈 줄은 하나만
+            out += t
+        }
+        while (out.isNotEmpty() && out.last().isBlank()) out.removeAt(out.size - 1)
+        return out.joinToString("\n")
+    }
+
+    /** 노트의 첫 문장(목록 미리보기): 시각·기호를 뗀 첫 줄 */
+    fun notePreview(md: String): String? =
+        noteText(md).split('\n').firstOrNull { it.isNotBlank() && !it.startsWith("◆") }?.replace(NOTE_STAMP, "")?.take(60)
 }
