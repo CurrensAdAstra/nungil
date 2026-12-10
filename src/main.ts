@@ -1,7 +1,7 @@
 // 눈길 폰 화면. 안경 렌즈 미리보기가 중심이고, 나머지는 조용하게.
 import { Capacitor } from '@capacitor/core'
-import { COMMAND_NAMES, EVENT_NAMES, GESTURE_NAMES, Nungil, SOURCE_NAMES, type Command, type DriveState, type Power, type TimerState, type TranslateState, type RecorderState, type NoteItem, type AsrModels, type ChatGptState, type GTasksState, type GlassesStatus, type PagePreview, type PairInfo, type PermAlias, type Place, type ScreenInfo } from './nungil'
-import { DEMO_BAT, DEMO_CLOCK, DEMO_RAIL, DEMO_WX } from './demo'
+import { COMMAND_NAMES, EVENT_NAMES, GESTURE_NAMES, Nungil, SOURCE_NAMES, type ActivityState, type Command, type DriveState, type EnvState, type Power, type TimerState, type TranslateState, type RecorderState, type AssistantState, type NoteItem, type AsrModels, type LlmState, type AssistEngine, type ChatGptState, type GTasksState, type GlassesStatus, type PagePreview, type PairInfo, type PermAlias, type Place, type ScreenInfo, type TravelMode } from './nungil'
+import { DEMO_BAT, DEMO_CLOCK, DEMO_ICON, DEMO_WX } from './demo'
 import './fonts.css'
 import './style.css'
 
@@ -31,6 +31,11 @@ $('#app').innerHTML = `
     <div class="gauge" data-k="case"><svg viewBox="0 0 26 22" aria-hidden="true"><rect x="2" y="5" width="22" height="14" rx="4"/><path d="M2 10h22M11.5 8.5h3v3h-3z"/></svg><div class="cell"><i></i></div><b>-</b><span>안경집</span></div>
   </div>
 
+  <div id="wx-bar" class="wx-bar" hidden>
+    <span id="wx-main"></span>
+    <span id="wx-rain" class="wx-rain"></span>
+  </div>
+
   <div class="modes" id="modes" role="tablist" aria-label="카드">
     <button data-card="events" class="on" role="tab"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="16" rx="2.5"/><path d="M3.5 9.5h17M8 2.5v4M16 2.5v4"/></svg>일정</button>
     <button data-card="todos" role="tab"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6.5l1.8 1.8L9 5M4 12.5l1.8 1.8L9 11M4 18.5l1.8 1.8L9 17M12 7h8M12 13h8M12 19h8"/></svg>할 일</button>
@@ -44,7 +49,26 @@ $('#app').innerHTML = `
   </div>
 
   <div id="nav" class="panel" hidden>
+    <div class="seg3" id="nav-mode" role="radiogroup" aria-label="이동 수단">
+      <button type="button" data-m="car" class="on">운전</button>
+      <button type="button" data-m="walk">걷기</button>
+      <button type="button" data-m="bike">자전거</button>
+    </div>
+    <div id="act-bar" class="act-bar" hidden>
+      <div id="act-now" class="nav-now"></div>
+      <div class="actions">
+        <button type="button" id="act-toggle" class="primary">걷기 시작</button>
+      </div>
+    </div>
     <div id="nav-now" class="nav-now"></div>
+    <div id="tmap-follow" class="tmap-follow" hidden>
+      <p id="tmap-say" class="nav-now"></p>
+      <ul id="tmap-picks" class="nav-results"></ul>
+      <div class="row-buttons">
+        <button id="tmap-other" class="ghost small" hidden>다른 곳이에요</button>
+        <button id="tmap-again" class="small" hidden>다시 따라가기</button>
+      </div>
+    </div>
     <form id="nav-form" class="inline-form">
       <input id="nav-q" type="search" placeholder="어디로 갈까요? 예: 건국대학교" autocomplete="off" enterkeyhint="search" />
       <button class="primary">찾기</button>
@@ -199,6 +223,22 @@ $('#app').innerHTML = `
   </div>
   <pre id="probe" class="record" hidden></pre>
 
+  <h3>비서(헤이 이븐)</h3>
+  <p class="hint">"헤이 이븐"이라고 부르지 않고 여기서 시험합니다. 안경이 연결돼 있으면 안경 마이크로, 아니면 폰 마이크로 듣습니다. 안경에 뜨는 화면과 같은 내용이 아래에 나옵니다.</p>
+  <div class="stt-card">
+    <div class="stt-row"><span class="k">상태</span><span id="as-state" class="v">쉬는 중</span></div>
+    <div class="stt-row"><span class="k">들은 말</span><span id="as-heard" class="v">-</span></div>
+    <div class="stt-result as-answer" id="as-answer">답이 여기에 나옵니다</div>
+  </div>
+  <div class="actions">
+    <button id="as-listen" class="primary">듣기 시작</button>
+    <button id="as-cancel">그만</button>
+  </div>
+  <form id="as-form" class="inline-form">
+    <input id="as-text" type="text" placeholder="말 대신 글로: 내일 3시에 회의 일정 넣어 줘" autocomplete="off" enterkeyhint="send" />
+    <button class="small">보내기</button>
+  </form>
+
   <h3>안경 통신</h3>
   <textarea id="txt" rows="3">안녕하세요, 눈길입니다.
 한글이 잘 보이나요?</textarea>
@@ -207,13 +247,19 @@ $('#app').innerHTML = `
     <button id="btn-update">글자만 바꾸기</button>
   </div>
   <label class="switch-row">
-    <span><span class="label">원시 메시지 기록</span><span class="hint">"hey Even" 같은 미확인 신호를 볼 때 켭니다.</span></span>
+    <span><span class="label">원시 메시지 기록</span><span class="hint">안경이 보내는 모든 신호의 원본 바이트를 앱 로그에 찍습니다(뜻을 더 풀어야 할 때).</span></span>
     <input type="checkbox" id="chk-raw" class="switch" />
   </label>
   <h3>안경 입력</h3>
   <ul id="events" class="feed"></ul>
   <details class="log-box">
     <summary>앱 로그</summary>
+    <div class="row-buttons">
+      <button id="log-copy" class="ghost small">복사</button>
+      <button id="log-share" class="ghost small">파일로 보내기</button>
+      <button id="log-clear" class="ghost small">지우기</button>
+    </div>
+    <p class="hint">로그는 폰에 쌓아 둡니다. 폰 화면이 꺼져 있던 동안의 일과 앱이 죽은 까닭도 남고, "복사"와 "파일로 보내기"는 쌓인 것 전체를 내보냅니다. 받아쓴 말이나 목적지 같은 내용이 들어 있으니 보낼 곳을 확인하세요.</p>
     <ul id="log" class="feed small"></ul>
   </details>
 </section>
@@ -266,6 +312,13 @@ $('#app').innerHTML = `
     <p class="item-note hint">폰 블루투스 설정에서 안경 등록을 지우면 안경이 30초쯤마다 연결을 끊습니다. "다시 등록"을 누르고, 폰에 뜨는 등록 요청을 오른쪽·왼쪽 다리 한 번씩 허용하세요.</p>
   </div>
 
+  <h3>연결</h3>
+  <div class="group">
+    <label class="item"><span>앱을 열면 자동으로 연결</span><input type="checkbox" id="auto-connect" class="switch" /></label>
+    <label class="item plain"><span>폰을 켜면 자동으로 연결<br><span class="hint">앱을 열지 않아도 폰이 켜지면 연결을 시작합니다. 화면 없이 시작하는 것이라 그때는 위치·음성인식이 제한될 수 있습니다.</span></span><input type="checkbox" id="boot-connect" class="switch" /></label>
+    <p class="item-note hint">지난번에 연결해 둔 상태였을 때만 스스로 연결합니다(직접 끊었으면 연결하지 않습니다). 폰 알림창의 "눈길" 알림에는 지금 연결 상태와 안경 배터리가 나옵니다.</p>
+  </div>
+
   <h3>화면</h3>
   <div class="group">
     <label class="item"><span>자동 꺼짐</span>
@@ -277,12 +330,16 @@ $('#app').innerHTML = `
     <label class="item"><span>텔레프롬프터 자동 넘김</span>
       <select id="prompter-sec"><option value="1">1초에 한 줄</option><option value="2">2초에 한 줄</option><option value="3">3초에 한 줄</option><option value="4">4초에 한 줄</option><option value="6">6초에 한 줄</option></select></label>
     <label class="item"><span>이동 메뉴에서는 항상 켜기</span><input type="checkbox" id="keep-drive" class="switch" /></label>
+    <p class="item-note hint">안경 다리를 두 번 탭하면 화면을 바로 끄고 켭니다. 이렇게 끈 화면은 다시 두 번 탭하거나 터치할 때까지 꺼져 있습니다("항상 켜기"나 꺾을 곳 300m 앞에서도 안 켜짐). 그동안 새 메시지·타이머 알림은 20초쯤 보이고 다시 꺼집니다. 두 번 탭의 동작은 아래 "터치 동작"에서 바꿀 수 있습니다.</p>
     <p class="item-note hint">이동 메뉴 = 운전·걷기·자전거와 그 고르기 화면. 켜 두면 이 화면들에서는 꺼지지도, 일상으로 돌아가지도 않습니다. 텔레프롬프터는 자동으로 넘기는 동안 늘 켜져 있습니다. 꺼진 뒤 첫 터치는 화면을 켜기만 하고, 운전 중 꺾을 곳 300m 앞·타이머가 끝날 때는 저절로 켜집니다.</p>
   </div>
 
   <h3>알림</h3>
   <div class="group">
     <label class="item"><span>새 메시지가 오면 켜기</span><input type="checkbox" id="wake-msg" class="switch" /></label>
+    <label class="item"><span>일정 미리 알림</span>
+      <select id="event-remind"><option value="0">끔</option><option value="5">5분 전</option><option value="10">10분 전</option><option value="15">15분 전</option><option value="30">30분 전</option></select></label>
+    <label class="item"><span>배터리 부족 알림<br><span class="hint">안경·안경집이 20%, 10% 아래로 내려가면 안경과 폰에 알립니다</span></span><input type="checkbox" id="bat-alert" class="switch" /></label>
     <div class="item col"><span>안경에 보일 앱</span><div class="chips toggle" id="apps"></div></div>
     <div class="item"><span>조용한 시간</span>
       <span class="range-pair"><input type="time" id="quiet-a" /> ~ <input type="time" id="quiet-b" /></span>
@@ -302,19 +359,48 @@ $('#app').innerHTML = `
 
   <h3>ChatGPT</h3>
   <div class="group">
-    <div class="item"><span><span class="label" id="cg-who">로그인 안 됨</span><br><span class="hint">Plus·Pro 구독 사용량으로 번역 다듬기와 노트 정리를 합니다.</span></span>
+    <div class="item"><span><span class="label" id="cg-who">로그인 안 됨</span><br><span class="hint">Plus·Pro 구독 사용량으로 번역 다듬기·노트 정리·비서(헤이 이븐)를 합니다.</span></span>
       <button id="cg-sign" class="primary small">로그인</button></div>
-    <label class="item" id="cg-model-row" hidden><span>모델</span><select id="cg-model"></select></label>
+    <div class="item" id="cg-model-row">
+      <span>모델</span>
+      <span class="key-right">
+        <select id="cg-model" aria-label="ChatGPT 모델"></select>
+        <button type="button" id="cg-refresh" class="ghost small" hidden>새로고침</button>
+      </span>
+    </div>
+    <form id="cg-custom-form" class="item" hidden>
+      <input id="cg-custom" type="text" placeholder="모델 ID 직접 입력 (예: gpt-5-mini)" autocomplete="off" spellcheck="false" />
+      <button class="primary small">적용</button>
+    </form>
+    <p class="item-note hint" id="cg-model-note">로그인하면 계정에서 쓸 수 있는 모델 목록을 불러옵니다.</p>
     <div class="item" id="cg-actions" hidden><button id="cg-test" class="small">시험해 보기</button><button id="cg-out" class="ghost small">로그아웃</button></div>
+  </div>
+
+  <h3>헤이 이븐</h3>
+  <div class="group">
+    <label class="item plain"><span>"헤이 이븐" 받기<br><span class="hint">안경에 "헤이 이븐"이라고 부르면 눈길이 받아쓰고, 아래 "폰 안 LLM"이나 ChatGPT가 말을 풀어 답을 안경에 띄웁니다.</span></span><input type="checkbox" id="hey-even" class="switch" /></label>
+    <label class="item" id="hey-cal-row" hidden><span>일정을 넣을 캘린더</span><select id="hey-cal"></select></label>
+    <label class="item plain"><span>실험: Even AI 화면에 답 보내 보기<br><span class="hint">안경의 Even AI 화면을 닫지 않고, 그 화면에 질문과 답을 보내 봅니다. 닫기가 안 될 때만 켜 보세요.</span></span><input type="checkbox" id="hey-stock" class="switch" /></label>
+    <p class="item-note hint">"우유 사기 할 일에 추가해 줘", "내일 3시에 회의 일정 넣어 줘", "서울역으로 안내해 줘"처럼 말하면 그 일을 하고, 그 밖의 말에는 대답합니다. 말이 끝나면 바로 보내고, 5초 동안 말이 없으면 그만둡니다(가장 길게 10초).</p>
+    <p class="item-note hint">날씨·일정·할 일·지금 시각을 묻는 말은 폰에 있는 정보로 바로 답합니다. 그 밖의 말에는 폰 안 LLM 모델이나 ChatGPT 로그인이 필요합니다. 받아쓰기 언어는 아래 "마이크"의 받아쓰기 언어를 따릅니다. 말로 부르는 대신 "터치 동작"에서 길게 누름 같은 동작에 "비서 부르기"를 묶어 둘 수도 있습니다.</p>
+  </div>
+
+  <h3>폰 안 LLM</h3>
+  <div class="group">
+    <label class="item"><span>말을 푸는 곳</span>
+      <select id="as-engine"><option value="auto">자동 (폰 안 LLM → ChatGPT)</option><option value="local">폰 안 LLM만 (인터넷 없이)</option><option value="chatgpt">ChatGPT만</option></select></label>
+    <div id="llm-models"></div>
+    <p class="item-note hint" id="llm-state"></p>
+    <p class="item-note hint">일정·할 일 추가, 길안내, 답장 같은 말은 폰 안 LLM이 알아듣습니다(날짜 계산은 앱이 함). 그냥 질문은 ChatGPT에 로그인돼 있으면 ChatGPT가, 아니면 폰 안 LLM이 짧게 답합니다. 위 "비서" 칸에 글로 시켜 보면 앱 로그에 걸린 시간과 푼 결과가 남습니다. 모델은 Wi-Fi에서 받으세요.</p>
   </div>
 
   <h3>음성인식</h3>
   <div class="group">
     <label class="item"><span>엔진</span>
-      <select id="stt-engine"><option value="android">안드로이드 기기 안</option><option value="android-online">안드로이드 온라인(구글)</option><option value="sherpa">폰 안 모델(sherpa-onnx)</option></select></label>
+      <select id="stt-engine"><option value="android">안드로이드 기기 안 (빠름·오프라인)</option><option value="android-online">안드로이드 온라인 (구글 등)</option><option value="sherpa">폰 안 모델 (sherpa-onnx)</option></select></label>
     <div id="asr-models"></div>
     <label class="item"><span>받아쓴 문장을 ChatGPT로 고치기</span><input type="checkbox" id="stt-fix" class="switch" /></label>
-    <p class="item-note hint">폰 안 모델은 인터넷 없이 말하는 동안 글자가 바로 나옵니다. 한국어·영어 모델을 한 번 내려받으세요(Wi-Fi 권장). 모델이 없는 언어는 안드로이드 음성인식을 씁니다. ChatGPT는 소리를 직접 받아쓰지는 못하고(구독 연결이 음성 입력을 지원하지 않음), 받아쓴 글을 맥락에 맞게 고치는 데 씁니다.</p>
+    <p class="item-note hint">Zipformer가 느리면 위 엔진을 "안드로이드 기기 안"·설치된 기기 서비스로 바꾸거나, 폰 안 모델에서 <b>SenseVoice Small(초고속·한영일중)</b> 또는 <b>Whisper Tiny</b>를 받아 "사용"을 누르세요. 모델이 없는 언어는 안드로이드 음성인식을 씁니다.</p>
   </div>
 
   <h3>마이크</h3>
@@ -333,10 +419,32 @@ $('#app').innerHTML = `
       <button type="button" id="tmap-clear" class="ghost small" hidden>지우기</button>
     </form>
     <p class="item-note hint" id="tmap-state"></p>
+    <label class="item plain"><span>TMAP 길안내 따라가기<br><span class="hint">TMAP 앱에서 길안내를 시작하면 그 목적지로 눈길도 안내를 시작하고 안경에 운전 화면을 띄웁니다. TMAP 길안내를 끝내면 같이 끝납니다.</span></span><input type="checkbox" id="follow-tmap" class="switch" /></label>
     <label class="item"><span>현재 주소 갱신</span>
       <select id="addr-every"><option value="1">1분마다</option><option value="3">3분마다</option><option value="5">5분마다</option><option value="10">10분마다</option></select>
     </label>
+    <p class="item-note hint">주소는 이 시간이 지났고 300m 넘게 움직였을 때만 다시 찾습니다(서 있는 동안에는 묻지 않음). 경로는 벗어나 달릴 때만 다시 받고, 도착하면 길안내를 끝냅니다. 길안내가 없고 운전 화면도 닫혀 있으면 위치 받기를 끕니다.</p>
     <p class="item-note hint">위치 권한은 "앱 사용 중에만 허용"이면 됩니다. 안경이 연결돼 있으면 폰 화면이 꺼져도 위치를 받습니다.</p>
+  </div>
+
+  <h3>설정 백업 · 복원</h3>
+  <div class="group">
+    <label class="item"><span>API 키 포함 (TMAP 등)</span><input type="checkbox" id="bk-keys" class="switch" /></label>
+    <div class="item">
+      <span><span class="label">설정 내보내기</span><br><span class="hint">설정·터치 동작·리모컨 키·기억한 장소를 JSON으로 저장합니다.</span></span>
+      <span class="row-buttons compact"><button type="button" id="bk-share" class="primary small">파일 보내기</button><button type="button" id="bk-copy" class="ghost small">복사</button></span>
+    </div>
+    <div class="item col">
+      <label class="file-pick" style="margin:0">
+        <input type="file" id="bk-file" accept=".json,application/json,text/plain" />
+        <span>백업 파일(.json)에서 복원</span>
+      </label>
+    </div>
+    <div class="item">
+      <span><span class="label">붙여넣기로 복원</span><br><span class="hint">복사해 둔 설정 JSON 글로 복원합니다.</span></span>
+      <button type="button" id="bk-paste" class="small">붙여넣기</button>
+    </div>
+    <p class="item-note hint" id="bk-note">백업 파일에 API 키를 포함했다면 안전한 곳에만 보관하세요. 복원하면 바뀐 설정이 안경에 바로 반영됩니다.</p>
   </div>
 </section>
 </main>
@@ -439,11 +547,12 @@ function markScreen(info: ScreenInfo) {
   curLevel = level
   // 폰에 보일 판: 확대한 예전 모드 화면이면 그것, 아니면 지금 카드
   const live = level.startsWith('live:') ? level.slice(5) : null
-  modeKey = (live === 'activity' ? 'daily' : live) ?? ({ move: 'drive', timer: 'timer', translate: 'translate', record: 'record', music: 'music' } as Record<string, string>)[card] ?? 'daily'
+  modeKey = live ?? ({ move: 'drive', timer: 'timer', translate: 'translate', record: 'record', music: 'music' } as Record<string, string>)[card] ?? 'daily'
   document.querySelectorAll<HTMLButtonElement>('[data-card]').forEach((b) => b.classList.toggle('on', b.dataset.card === card))
   const cardName = document.querySelector(`[data-card="${card}"]`)?.textContent?.trim() ?? ''
   $('#lens-title').textContent = level === 'home' ? `일상 · ${cardName} 카드` : `${cardName} · ${level === 'list' ? '확대' : level === 'detail' ? '자세히' : level === 'prompter' ? '원고' : level === 'chooser' ? '고르기' : '확대'}`
-  $('#nav').hidden = modeKey !== 'drive'
+  const showNav = modeKey === 'drive' || modeKey === 'activity'
+  $('#nav').hidden = !showNav
   $('#timer').hidden = modeKey !== 'timer'
   $('#trans').hidden = modeKey !== 'translate'
   $('#rec').hidden = modeKey !== 'record'
@@ -455,7 +564,10 @@ function markScreen(info: ScreenInfo) {
   if (modeKey === 'translate') void Nungil.translate({}).then(showTrans).catch(() => {})
   $('#lens-sleep').hidden = !info.asleep
   void renderLegend()
-  if (modeKey === 'drive') void Nungil.driveState().then(showDrive).catch(() => {})
+  if (showNav) {
+    void Nungil.driveState().then(showDrive).catch(() => {})
+    void Nungil.activity({}).then(showActivity).catch(() => {})
+  }
 }
 
 function fitStage() {
@@ -506,23 +618,142 @@ const DEMO: PagePreview = {
   mode: 0, index: 0, title: '홈', card: 'events', level: 'home', modes: [{ key: 'daily', title: '일상', screens: ['홈'] }, { key: 'music', title: '음악', screens: ['음악'] }, { key: 'drive', title: '운전', screens: ['운전'] }, { key: 'timer', title: '타이머', screens: ['타이머'] }, { key: 'translate', title: '번역', screens: ['번역'] }, { key: 'record', title: '녹음', screens: ['녹음'] }],
   texts: [
     { x: 0, y: 0, w: 196, h: 30, text: '   12월 8일 화요일', border: 0, radius: 0, padding: 0 },
-    { x: 0, y: 150, w: 196, h: 112, text: '서울특별시 광진구\n7° 흐림\n일정 2개 있음\n메시지 4개 있음', border: 0, radius: 0, padding: 0 },
-    { x: 226, y: 4, w: 348, h: 280, text: '◆ 일정\n────────────────\n▶ ~16:30  연구실 미팅\n● 18:00  세미나\n● 19:30  학회 준비 통화', border: 2, radius: 10, padding: 10 },
+    { x: 0, y: 150, w: 196, h: 112, text: '서울특별시 광진구\n7° 흐림\n일정 3개 있음\n메시지 4개 있음', border: 0, radius: 0, padding: 0 },
+    { x: 200, y: 4, w: 374, h: 280, text: '              일정                                         1/9\n              오늘 3개 남음\n─────────────────\n지금     연구실 미팅 (~16:30)\n18:00   세미나\n19:30   학회 준비 통화', border: 2, radius: 12, padding: 12 },
   ],
-  images: [DEMO_CLOCK, DEMO_WX, DEMO_BAT, DEMO_RAIL],
+  images: [DEMO_CLOCK, DEMO_WX, DEMO_BAT, DEMO_ICON],
 }
 
-// ── 길안내(운전 모드) ──
+// ── 날씨·비 예보 ──
+function showEnv(e: EnvState) {
+  const bar = $('#wx-bar')
+  const main = [e.region, e.tempC != null ? `${e.tempC}°${e.sky ? ` ${e.sky}` : ''}` : null].filter(Boolean).join(' · ')
+  const rain = e.rainDetail ?? e.rain ?? ''
+  bar.hidden = !main && !rain
+  if (bar.hidden) return
+  $('#wx-main').textContent = main
+  const rEl = $('#wx-rain')
+  rEl.textContent = rain
+  rEl.classList.toggle('wet', !!e.rain)
+}
+
+// ── 길안내(운전·걷기·자전거) ──
+let navMode: TravelMode = 'car'
+let actState: ActivityState | null = null
+const MODE_LABEL: Record<TravelMode, string> = { car: '운전', walk: '걷기', bike: '자전거' }
+const MODE_PH: Record<TravelMode, string> = {
+  car: '어디로 운전할까요? 예: 건국대학교',
+  walk: '어디로 걸어갈까요? 예: 건대입구역',
+  bike: '어디로 자전거 탈까요? 예: 뚝섬한강공원',
+}
+
+function setNavMode(m: TravelMode) {
+  navMode = m
+  document.querySelectorAll<HTMLButtonElement>('#nav-mode button').forEach((b) => b.classList.toggle('on', b.dataset.m === m))
+  $<HTMLInputElement>('#nav-q').placeholder = MODE_PH[m]
+  paintActivity()
+}
+$('#nav-mode').addEventListener('click', (e) => {
+  const b = (e.target as HTMLElement).closest('button')
+  if (b?.dataset.m) setNavMode(b.dataset.m as TravelMode)
+})
+
+function fmtDur(ms: number) {
+  const s = Math.max(0, Math.floor(ms / 1000))
+  const m = Math.floor(s / 60)
+  return s >= 3600 ? `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}` : `${String(m).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`
+}
+
+function showActivity(a: ActivityState) {
+  actState = a
+  if (a.kind === 'WALK' && navMode === 'car') setNavMode('walk')
+  else if (a.kind === 'BIKE' && navMode === 'car') setNavMode('bike')
+  else paintActivity()
+}
+
+function paintActivity() {
+  const a = actState
+  const active = !!a?.kind
+  $('#act-bar').hidden = navMode === 'car' && !active
+  if ($('#act-bar').hidden) return
+  const btn = $('#act-toggle')
+  if (active && a) {
+    const title = a.kind === 'WALK' ? '걷기' : '자전거'
+    const bits = [`● ${title} ${fmtDur(a.elapsedMs)}`, `${(a.distanceM / 1000).toFixed(2)}km`]
+    if (a.pace) bits.push(a.pace)
+    if (a.sessionSteps != null) bits.push(`${a.sessionSteps.toLocaleString()}걸음`)
+    $('#act-now').textContent = bits.join(' · ')
+    btn.textContent = `${title} 기록 끝내기`
+    btn.classList.add('stop')
+  } else {
+    const title = navMode === 'bike' ? '자전거' : '걷기'
+    const extra = [a?.stepsToday != null ? `오늘 ${a.stepsToday.toLocaleString()}걸음` : null, a?.lastSession ? `최근: ${a.lastSession}` : null].filter(Boolean).join('\n')
+    $('#act-now').textContent = extra || `${title} 기록을 시작하거나 아래에서 목적지를 검색해 경로 안내를 받으세요.`
+    btn.textContent = `${title} 기록 시작`
+    btn.classList.remove('stop')
+  }
+}
+
+$('#act-toggle').onclick = async () => {
+  try {
+    if (actState?.kind) {
+      showActivity(await Nungil.activity({ action: 'stop' }))
+      toast('운동 기록을 저장했습니다')
+    } else {
+      await need(['location'])
+      const action = navMode === 'bike' ? 'bike' : 'walk'
+      showActivity(await Nungil.activity({ action, show: true }))
+      toast(`${action === 'bike' ? '자전거' : '걷기'} 기록을 시작했습니다`)
+    }
+  } catch (e) { fail(e) }
+}
+
 function showDrive(d: DriveState) {
+  if (d.navigating && d.travelMode && d.travelMode !== navMode) setNavMode(d.travelMode)
   const parts: string[] = []
-  if (d.destination) parts.push(`→ ${d.destination}${d.eta ? `  ${d.eta} 도착` : ''}${d.remainKm != null ? `  ${d.remainKm.toFixed(1)}km 남음` : ''}`)
+  const tag = d.travelMode ? `[${MODE_LABEL[d.travelMode]}] ` : ''
+  if (d.destination) parts.push(`${tag}→ ${d.destination}${d.eta ? `  ${d.eta} 도착` : ''}${d.remainKm != null ? `  ${d.remainKm.toFixed(1)}km 남음` : ''}`)
   if (d.next) parts.push(`${d.nextDist != null ? `${d.nextDist}m 앞 ` : ''}${d.next}`)
-  parts.push(d.running ? `${d.speed ?? '-'} km/h · ${d.address ?? '위치 확인 중'}` : (d.error ?? '위치를 받고 있지 않아요'))
+  parts.push(d.running ? `${d.speed ?? '-'} km/h · ${d.address ?? '위치 확인 중'}` : (d.error ?? (navMode === 'car' ? '위치를 받고 있지 않아요' : '목적지를 검색하면 경로 안내를 시작합니다')))
   if (d.error && d.running) parts.push(`⚠ ${d.error}`)
   if (d.tmap?.length) parts.push(`TMAP 알림: ${d.tmap.join(' / ')}`)
   $('#nav-now').textContent = parts.join('\n')
-  $('#nav-cancel').hidden = !d.destination
+  $('#nav-cancel').hidden = !(d.navigating ?? d.destination)
+  showTmapFollow(d)
 }
+
+// ── TMAP 앱 길안내 따라가기: 알림에서 읽은 목적지와, 장소를 못 정했을 때 고를 후보 ──
+let tmapPicksShown = ''
+function showTmapFollow(d: DriveState) {
+  const box = $('#tmap-follow')
+  box.hidden = !d.tmapDest
+  if (!d.tmapDest) { tmapPicksShown = ''; return }
+  const st = d.tmapFollow ?? ''
+  const say: Record<string, string> = {
+    searching: '장소를 찾는 중…',
+    following: `이 목적지로 안내하고 있습니다${d.destAddress ? ` (${d.destAddress})` : ''}`,
+    choose: '장소를 하나로 정하지 못했어요. 맞는 곳을 고르면 다음부터는 묻지 않습니다. 아래에 없으면 검색해서 고르세요.',
+    notfound: '이 이름으로 찾은 곳이 없어요. 아래에서 검색해 고르면 이 이름으로 기억합니다.',
+    failed: '장소를 찾지 못했어요. 다시 해 보거나 아래에서 검색해 골라 주세요.',
+    nokey: '설정에 TMAP 키가 없어서 따라가지 못합니다.',
+    stopped: '안내를 끝냈습니다.',
+    arrived: '도착했습니다.',
+    '': d.followTmapOn === false ? '설정에서 "TMAP 길안내 따라가기"가 꺼져 있습니다.' : d.navigating ? '눈길에서 직접 고른 목적지로 안내하고 있어 따라가지 않습니다.' : '',
+  }
+  $('#tmap-say').textContent = `TMAP 목적지: ${d.tmapDest}${say[st] ? `\n${say[st]}` : ''}`
+  $('#tmap-other').hidden = st !== 'following'
+  $('#tmap-again').hidden = !(st === 'stopped' || st === 'failed')
+  // 후보 목록은 바뀌었을 때만 다시 그린다(주행 상태가 1초마다 와도 누르던 단추가 사라지지 않게)
+  const picks = st === 'choose' ? d.tmapChoices ?? [] : []
+  const sig = JSON.stringify(picks)
+  if (sig === tmapPicksShown) return
+  tmapPicksShown = sig
+  const ul = $('#tmap-picks')
+  ul.innerHTML = ''
+  for (const p of picks) ul.append(placeRow(p, async () => { await Nungil.navTmapPick(p); toast(`${p.name}(으)로 안내합니다. 다음부터는 묻지 않습니다`) }))
+}
+$('#tmap-other').onclick = () => Nungil.navTmapRechoose().then(() => toast('기억해 둔 곳을 지웠습니다. 맞는 곳을 골라 주세요')).catch(fail)
+$('#tmap-again').onclick = () => Nungil.navTmapFollow().catch(fail)
 $('#nav-form').onsubmit = async (e) => {
   e.preventDefault()
   const q = $<HTMLInputElement>('#nav-q').value.trim()
@@ -542,27 +773,72 @@ $('#nav-form').onsubmit = async (e) => {
     ul.append(li)
   }
 }
-function placeRow(p: Place) {
+/** 장소 한 줄(누르면 go). go를 주지 않으면 그곳으로 길안내를 시작한다 */
+function placeRow(p: Place, go?: () => Promise<void>) {
   const li = document.createElement('li')
   const b = document.createElement('button')
   b.className = 'place'
   b.innerHTML = '<span class="label"></span><span class="hint"></span>'
   b.querySelector('.label')!.textContent = p.name
   b.querySelector('.hint')!.textContent = p.address
-  b.onclick = async () => {
-    await Nungil.navGo(p)
+  b.onclick = () => (go ?? (async () => {
+    await Nungil.navGo({ ...p, mode: navMode })
     $('#nav-results').innerHTML = ''
     $<HTMLInputElement>('#nav-q').value = ''
-    toast(`${p.name}(으)로 안내를 시작합니다`)
-  }
+    toast(`${p.name}(으)로 ${MODE_LABEL[navMode]} 안내를 시작합니다`)
+  }))().catch(fail)
   li.append(b)
   return li
 }
 $('#nav-cancel').onclick = () => Nungil.navCancel().then(() => toast('안내를 끝냈습니다')).catch(fail)
 
+/** 앱을 열었을 때: 지난번에 연결해 둔 상태였으면 스스로 연결한다(설정에서 끌 수 있다). 권한을 묻는 창은 여기서 띄우지 않는다 */
+async function autoConnect(st: string) {
+  try {
+    if (st !== 'IDLE' && st !== 'DISCONNECTED' && st !== 'FAILED') return
+    const set = await Nungil.settingsGet()
+    if (!set.autoConnect || !set.wantConnected) return
+    if ((await Nungil.checkPermissions()).ble !== 'granted') return
+    await Nungil.connect()
+    toast('안경에 자동으로 연결합니다')
+  } catch (e) { fail(e) }
+}
+
+// ── 앱 로그 내보내기 ──
+$('#log-copy').onclick = async () => {
+  try {
+    const { text } = await Nungil.logExport({})
+    await navigator.clipboard.writeText(text ?? '')
+    toast('로그를 복사했습니다')
+  } catch (e) { fail(e) }
+}
+$('#log-share').onclick = () => Nungil.logExport({ action: 'share' }).catch(fail)
+$('#log-clear').onclick = () => Nungil.logExport({ action: 'clear' }).then(() => { $('#log').innerHTML = ''; toast('로그를 지웠습니다') }).catch(fail)
+
+// ── 비서(헤이 이븐) 시험 ──
+const AS_STATE: Record<AssistantState['state'], string> = { IDLE: '쉬는 중', LISTENING: '듣는 중', THINKING: '생각하는 중', ANSWER: '답함', CHOOSE: '안경에서 고르는 중', CONFIRM: '안경에서 확인을 기다리는 중' }
+function showAssistant(a: AssistantState) {
+  $('#as-state').textContent = AS_STATE[a.state] + (a.status ? ` · ${a.status}` : '') + (a.covered ? ' · 안경의 다른 화면에 가려져 있음' : '')
+  $('#as-heard').textContent = a.heard || '-'
+  const box = $('#as-answer')
+  box.textContent = a.state === 'CHOOSE'
+    ? a.choices.map((c, i) => `${i === a.cursor ? '▶' : '　'} ${c.name}  ${c.address}`).join('\n')
+    : a.answer || (a.state === 'IDLE' ? '답이 여기에 나옵니다' : '…')
+  box.className = 'stt-result as-answer' + (a.state === 'ANSWER' ? ' ok' : '')
+}
+$('#as-listen').onclick = async () => {
+  try { await need(['microphone']); showAssistant(await Nungil.assistant({ action: 'listen' })) } catch (e) { fail(e) }
+}
+$('#as-cancel').onclick = () => Nungil.assistant({ action: 'cancel' }).then(showAssistant).catch(fail)
+$('#as-form').onsubmit = (e) => {
+  e.preventDefault()
+  const text = $<HTMLInputElement>('#as-text').value.trim()
+  if (text) Nungil.assistant({ action: 'ask', text }).then(showAssistant).catch(fail)
+}
+
 // ── 설정 ──
 let gestureMap: Record<string, Command> = {
-  R_TAP: 'SELECT', L_TAP: 'BACK', R_UP: 'PREV', R_DOWN: 'NEXT', L_UP: 'PREV', L_DOWN: 'NEXT', ANY_UP: 'PREV', ANY_DOWN: 'NEXT', DOUBLE: 'ZOOM', LONG: 'TOGGLE',
+  R_TAP: 'SELECT', L_TAP: 'BACK', R_UP: 'PREV', R_DOWN: 'NEXT', L_UP: 'PREV', L_DOWN: 'NEXT', ANY_UP: 'PREV', ANY_DOWN: 'NEXT', DOUBLE: 'SCREEN', LONG: 'TOGGLE',
 }
 const minToTime = (m: number) => (m < 0 ? '' : `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`)
 const timeToMin = (t: string) => (t ? Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5)) : -1)
@@ -577,6 +853,14 @@ async function refreshSettings() {
   $<HTMLSelectElement>('#off-sec').value = String(st.screenOffSec)
   $<HTMLInputElement>('#keep-drive').checked = st.keepOnDriving
   $<HTMLInputElement>('#wake-msg').checked = st.wakeOnMessage
+  $<HTMLInputElement>('#follow-tmap').checked = st.followTmap
+  $<HTMLInputElement>('#hey-even').checked = st.heyEven
+  $<HTMLInputElement>('#auto-connect').checked = st.autoConnect
+  $<HTMLInputElement>('#boot-connect').checked = st.connectOnBoot
+  $<HTMLSelectElement>('#event-remind').value = String(st.eventRemindMin)
+  $<HTMLInputElement>('#bat-alert').checked = st.batteryAlert
+  $<HTMLInputElement>('#hey-stock').checked = st.heyEvenStock
+  void refreshCalendars().catch(() => {})
   $<HTMLInputElement>('#hour24').checked = st.hour24
   $<HTMLSelectElement>('#prompter-sec').value = String(st.prompterSec)
   $<HTMLSelectElement>('#home-return').value = String(st.homeReturnSec)
@@ -593,15 +877,32 @@ async function refreshSettings() {
     }
     apps.append(b)
   }
-  $<HTMLSelectElement>('#stt-engine').value = st.sttEngine
+  const sttSel = $<HTMLSelectElement>('#stt-engine')
+  sttSel.innerHTML = ''
+  const baseEngines: [string, string][] = [
+    ['android', '안드로이드 기기 안 (빠름·오프라인)'],
+    ['android-online', '안드로이드 온라인 (구글 등)'],
+    ['sherpa', '폰 안 모델 (sherpa-onnx)'],
+  ]
+  for (const [val, label] of baseEngines) { const o = document.createElement('option'); o.value = val; o.textContent = label; sttSel.append(o) }
+  for (const svc of st.sttServices ?? []) {
+    const o = document.createElement('option'); o.value = svc.id; o.textContent = `기기 서비스: ${svc.title}`; sttSel.append(o)
+  }
+  if (![...sttSel.options].some((o) => o.value === st.sttEngine)) {
+    const o = document.createElement('option'); o.value = st.sttEngine; o.textContent = st.sttEngine.replace(/^service:/, ''); sttSel.append(o)
+  }
+  sttSel.value = st.sttEngine
   $<HTMLInputElement>('#stt-fix').checked = st.sttFix
   $<HTMLInputElement>('#capture-off').checked = st.captureOff
   $<HTMLInputElement>('#ignore-media').checked = st.ignoreGlassesMediaKeys
   showModels(await Nungil.asrModels({}))
+  showLlm(await Nungil.llm({}))
   $<HTMLSelectElement>('#mic-rec').value = st.micRecord
   $<HTMLSelectElement>('#mic-tr').value = st.micTranslate
   $<HTMLSelectElement>('#rec-lang').value = st.recLang
-  showCg(await Nungil.chatgpt({}))
+  const cg = await Nungil.chatgpt({})
+  showCg(cg)
+  if (cg.signedIn && !cg.modelsLoaded) void Nungil.chatgpt({ action: 'models' }).then(showCg).catch(() => {})
   fillLangs(st.transSrc, st.transDst)
   gestureMap = Object.fromEntries(st.gestures.map((g) => [g.gesture, g.command]))
   renderGestures()
@@ -638,14 +939,18 @@ const LIVE_VERB: Record<string, Partial<Record<Command, string>>> = {
   activity: { SELECT: '기록 끝내기' },
   record: { SELECT: '녹음 시작·끝', PREV: '녹음 내용 보기', NEXT: '녹음 내용 보기' },
   translate: { SELECT: '멈춤·계속', PREV: '말하는 쪽 바꾸기', NEXT: '말하는 쪽 바꾸기' },
+  assistant: { SELECT: '바로 보내기·다시 말하기·확인', PREV: '앞쪽·위 후보', NEXT: '뒤쪽·아래 후보' },
 }
 async function renderLegend() {
   const dl = $('#legend'); dl.innerHTML = ''
-  const verbs = (curLevel.startsWith('live:')
-    ? { ...LIVE_VERB[curLevel.slice(5)], BACK: '나오기', ZOOM: '일상으로' }
-    : LEVEL_VERB[curLevel] ?? LEVEL_VERB.home) as Partial<Record<Command, string>>
+  const verbs = {
+    ...(curLevel.startsWith('live:')
+      ? { ...LIVE_VERB[curLevel.slice(5)], BACK: '나오기', ZOOM: '일상으로' }
+      : LEVEL_VERB[curLevel] ?? LEVEL_VERB.home),
+    SCREEN: '화면 켜기·끄기',
+  } as Partial<Record<Command, string>>
   const rows: [string, string][] = []
-  for (const g of ['R_TAP', 'R_DOWN', 'R_UP', 'L_TAP']) {
+  for (const g of ['R_TAP', 'R_DOWN', 'R_UP', 'L_TAP', 'DOUBLE']) {
     const v = verbs[gestureMap[g]]
     if (v) rows.push([GESTURE_NAMES[g].replace('오른쪽 위로 스와이프', '위로 스와이프').replace('오른쪽 아래로 스와이프', '아래로 스와이프'), v])
   }
@@ -659,6 +964,34 @@ const saveSetting = (o: Parameters<typeof Nungil.settingsSet>[0]) => Nungil.sett
 $<HTMLSelectElement>('#off-sec').onchange = (e) => saveSetting({ screenOffSec: Number((e.target as HTMLSelectElement).value) })
 $<HTMLInputElement>('#keep-drive').onchange = (e) => saveSetting({ keepOnDriving: (e.target as HTMLInputElement).checked })
 $<HTMLInputElement>('#wake-msg').onchange = (e) => saveSetting({ wakeOnMessage: (e.target as HTMLInputElement).checked })
+$<HTMLInputElement>('#follow-tmap').onchange = (e) => saveSetting({ followTmap: (e.target as HTMLInputElement).checked })
+$<HTMLInputElement>('#hey-even').onchange = async (e) => {
+  const on = (e.target as HTMLInputElement).checked
+  // 받아쓰려면 마이크 권한이 있어야 한다(안경 마이크로 들어도 폰의 음성인식이 이 권한을 본다)
+  if (on) await need(['microphone']).catch(fail)
+  await saveSetting({ heyEven: on })
+}
+$<HTMLInputElement>('#auto-connect').onchange = (e) => saveSetting({ autoConnect: (e.target as HTMLInputElement).checked })
+$<HTMLInputElement>('#boot-connect').onchange = (e) => saveSetting({ connectOnBoot: (e.target as HTMLInputElement).checked })
+$<HTMLSelectElement>('#event-remind').onchange = (e) => saveSetting({ eventRemindMin: Number((e.target as HTMLSelectElement).value) })
+$<HTMLInputElement>('#bat-alert').onchange = (e) => saveSetting({ batteryAlert: (e.target as HTMLInputElement).checked })
+$<HTMLInputElement>('#hey-stock').onchange = (e) => saveSetting({ heyEvenStock: (e.target as HTMLInputElement).checked })
+$<HTMLSelectElement>('#hey-cal').onchange = (e) => saveSetting({ eventCalendar: (e.target as HTMLSelectElement).value })
+/** 말로 추가한 일정을 넣을 캘린더 고르기(캘린더 권한이 있어야 목록이 나온다) */
+async function refreshCalendars() {
+  const c = await Nungil.calendars()
+  const sel = $<HTMLSelectElement>('#hey-cal'); sel.innerHTML = ''
+  const auto = document.createElement('option'); auto.value = '0'
+  auto.textContent = c.items.length ? `알아서 고름 (${c.items[0].name})` : '알아서 고름'
+  sel.append(auto)
+  for (const it of c.items) {
+    const o = document.createElement('option'); o.value = it.id
+    o.textContent = it.account && it.account !== it.name ? `${it.name} · ${it.account}` : it.name
+    sel.append(o)
+  }
+  sel.value = c.items.some((i) => i.id === c.selected) ? c.selected : '0'
+  $('#hey-cal-row').hidden = !c.items.length
+}
 $<HTMLSelectElement>('#home-return').onchange = (e) => saveSetting({ homeReturnSec: Number((e.target as HTMLSelectElement).value) })
 $<HTMLSelectElement>('#prompter-sec').onchange = (e) => saveSetting({ prompterSec: Number((e.target as HTMLSelectElement).value) })
 $<HTMLInputElement>('#hour24').onchange = (e) => saveSetting({ hour24: (e.target as HTMLInputElement).checked })
@@ -749,6 +1082,49 @@ $('#tmap-clear').onclick = async () => {
 $<HTMLSelectElement>('#addr-every').onchange = (e) =>
   Nungil.settingsSet({ addressEveryMin: Number((e.target as HTMLSelectElement).value) }).then(() => toast('저장했습니다')).catch(fail)
 
+// ── 설정 백업 · 복원 ──
+async function applyBackupJson(json: string) {
+  const trimmed = json.trim()
+  if (!trimmed) { toast('백업 내용이 비었어요', true); return }
+  const { count } = await Nungil.settingsImport({ json: trimmed })
+  await refreshSettings()
+  await refreshKeymap().catch(() => {})
+  toast(`설정 ${count}개 항목을 복원했습니다`)
+}
+$('#bk-share').onclick = async () => {
+  try {
+    const includeKeys = $<HTMLInputElement>('#bk-keys').checked
+    if (!Capacitor.isNativePlatform()) { toast('폰 앱에서 백업 파일을 저장할 수 있습니다'); return }
+    await Nungil.settingsExport({ action: 'share', includeKeys })
+  } catch (e) { fail(e) }
+}
+$('#bk-copy').onclick = async () => {
+  try {
+    const includeKeys = $<HTMLInputElement>('#bk-keys').checked
+    const { json } = await Nungil.settingsExport({ includeKeys })
+    await navigator.clipboard.writeText(json ?? '')
+    toast('설정 백업을 복사했습니다')
+  } catch (e) { fail(e) }
+}
+$<HTMLInputElement>('#bk-file').onchange = async (e) => {
+  const input = e.target as HTMLInputElement
+  const f = input.files?.[0]
+  if (!f) return
+  try {
+    if (!confirm(`"${f.name}" 파일로 현재 설정을 덮어쓸까요?`)) return
+    await applyBackupJson(await f.text())
+  } catch (err) { fail(err) } finally { input.value = '' }
+}
+$('#bk-paste').onclick = async () => {
+  try {
+    let text = ''
+    try { text = await navigator.clipboard.readText() } catch { text = window.prompt('백업 JSON 글을 붙여 넣으세요') ?? '' }
+    if (!text.trim()) { toast('붙여 넣을 백업 내용이 없어요', true); return }
+    if (!confirm('붙여 넣은 백업으로 현재 설정을 덮어쓸까요?')) return
+    await applyBackupJson(text)
+  } catch (e) { fail(e) }
+}
+
 // ── 타이머 ──
 let timerState: TimerState | null = null
 function showTimer(t: TimerState) {
@@ -824,53 +1200,146 @@ $<HTMLSelectElement>('#tr-dst').onchange = langChange
 $('#tr-swap').onclick = () => transAct({ action: 'swap' })
 $('#tr-pause').onclick = () => transAct({ action: 'pause' })
 $('#tr-clear').onclick = () => transAct({ action: 'clear' })
-$<HTMLSelectElement>('#stt-engine').onchange = (e) => saveSetting({ sttEngine: (e.target as HTMLSelectElement).value })
+$<HTMLSelectElement>('#stt-engine').onchange = (e) => saveSetting({ sttEngine: (e.target as HTMLSelectElement).value }).then(() => { if (Capacitor.isNativePlatform()) void Nungil.asrModels({}).then(showModels).catch(() => {}) })
 $<HTMLInputElement>('#stt-fix').onchange = (e) => saveSetting({ sttFix: (e.target as HTMLInputElement).checked })
 $<HTMLInputElement>('#ignore-media').onchange = (e) => saveSetting({ ignoreGlassesMediaKeys: (e.target as HTMLInputElement).checked })
 $<HTMLInputElement>('#capture-off').onchange = (e) => saveSetting({ captureOff: (e.target as HTMLInputElement).checked })
 $('#gesture-simple').onclick = () => Nungil.settingsSet({ simpleGestures: true }).then(refreshSettings).then(() => toast('간단 조작으로 바꿨습니다')).catch(fail)
 
-// 폰 안 음성인식 모델 내려받기
+// 폰 안 음성인식 모델 내려받기 · 선택
 function showModels(a: AsrModels) {
   const box = $('#asr-models'); box.innerHTML = ''
+  const usingSherpa = $<HTMLSelectElement>('#stt-engine').value === 'sherpa'
   for (const m of a.models) {
     const row = document.createElement('div'); row.className = 'item'
     const name = document.createElement('span')
     name.innerHTML = '<span></span><br><span class="hint"></span>'
     name.children[0].textContent = m.title
     const dl = a.downloading === m.id
-    name.children[2].textContent = m.installed ? `설치됨 · ${m.diskMb}MB` : dl ? `내려받는 중 ${a.progress}% (${m.downloadMb}MB)` : `내려받기 ${m.downloadMb}MB → 저장 ${m.diskMb}MB`
-    const b = document.createElement('button'); b.className = 'small' + (m.installed ? ' ghost' : '')
+    const picked = m.installed && a.selected === m.id
+    const speedTag = m.speed ? `${m.speed} · ` : ''
+    name.children[2].textContent = m.installed
+      ? `${speedTag}설치됨 ${m.diskMb}MB${picked && usingSherpa ? ' · 현재 사용 중' : ''}`
+      : dl ? `내려받는 중 ${a.progress}% (${m.downloadMb}MB)` : `${speedTag}내려받기 ${m.downloadMb}MB (저장 ${m.diskMb}MB)`
+    const btns = document.createElement('span'); btns.className = 'row-buttons compact'
+    if (m.installed) {
+      const useBtn = document.createElement('button'); useBtn.type = 'button'
+      useBtn.className = 'small' + (picked && usingSherpa ? ' ok' : ' primary')
+      useBtn.textContent = picked && usingSherpa ? '사용 중' : '사용'
+      useBtn.disabled = picked && usingSherpa
+      useBtn.onclick = () => Nungil.asrModels({ action: 'select', id: m.id }).then((st) => {
+        $<HTMLSelectElement>('#stt-engine').value = 'sherpa'
+        showModels(st)
+        toast(`${m.title} 모델로 바꿨습니다`)
+      }).catch(fail)
+      btns.append(useBtn)
+    }
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'small' + (m.installed ? ' ghost' : '')
     b.textContent = m.installed ? '지우기' : dl ? '그만' : '받기'
     b.disabled = !!a.downloading && !dl
     b.onclick = () => Nungil.asrModels({ action: m.installed ? 'delete' : dl ? 'cancel' : 'download', id: m.id }).then(showModels).catch(fail)
+    btns.append(b)
     if (dl) { const bar = document.createElement('div'); bar.className = 'track'; bar.innerHTML = `<i style="width:${a.progress}%"></i>`; name.append(bar) }
-    row.append(name, b); box.append(row)
+    row.append(name, btns); box.append(row)
   }
   if (a.error) { const p = document.createElement('p'); p.className = 'item-note hint bad'; p.textContent = a.error; box.append(p) }
 }
+
+// 폰 안 LLM: 말을 푸는 곳, 모델 받기 · 고르기 · 지우기
+function showLlm(l: LlmState) {
+  $<HTMLSelectElement>('#as-engine').value = l.engine
+  const box = $('#llm-models'); box.innerHTML = ''
+  for (const m of l.models) {
+    const row = document.createElement('div'); row.className = 'item'
+    const name = document.createElement('span')
+    name.innerHTML = '<span></span><br><span class="hint"></span>'
+    name.children[0].textContent = m.title
+    const dl = l.downloading === m.id
+    const picked = m.installed && l.selected === m.id
+    const credit = m.credit ? ` · ${m.credit}` : ''
+    name.children[2].textContent = m.installed
+      ? `${m.note} · 설치됨 ${m.mb}MB${picked ? (l.loaded === m.id ? ' · 사용 중(불러옴)' : ' · 사용 중') : ''}${credit}`
+      : dl ? `${l.phase || '받는 중'} ${l.progress}% (${m.mb}MB)` + credit
+      : `${m.note} · 내려받기 ${m.mb}MB` + (m.partMb > 0 ? ` (${m.partMb}MB 받아 둠, 이어 받기)` : '') + ` · ${m.license}${credit}`
+    const btns = document.createElement('span'); btns.className = 'row-buttons compact'
+    if (m.installed) {
+      const useBtn = document.createElement('button'); useBtn.type = 'button'
+      useBtn.className = 'small' + (picked ? ' ok' : ' primary')
+      useBtn.textContent = picked ? '사용 중' : '사용'
+      useBtn.disabled = picked
+      useBtn.onclick = () => Nungil.llm({ action: 'select', id: m.id }).then((st) => { showLlm(st); toast(`${m.title} 모델로 바꿨습니다`) }).catch(fail)
+      btns.append(useBtn)
+    }
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'small' + (m.installed ? ' ghost' : '')
+    b.textContent = m.installed ? '지우기' : dl ? '그만' : '받기'
+    b.disabled = (!!l.downloading && !dl) || (!l.supported && !m.installed)
+    b.onclick = () => Nungil.llm({ action: m.installed ? 'delete' : dl ? 'cancel' : 'download', id: m.id }).then(showLlm).catch(fail)
+    btns.append(b)
+    if (dl) { const bar = document.createElement('div'); bar.className = 'track'; bar.innerHTML = `<i style="width:${l.progress}%"></i>`; name.append(bar) }
+    row.append(name, btns); box.append(row)
+  }
+  if (l.error) { const p = document.createElement('p'); p.className = 'item-note hint bad'; p.textContent = l.error; box.append(p) }
+  const st = $('#llm-state')
+  st.classList.toggle('bad', !l.supported)
+  st.textContent = !l.supported ? `이 폰에서는 폰 안 LLM을 쓸 수 없습니다: ${l.reason ?? ''}`
+    : l.lastMs > 0 ? `마지막으로 푼 말: ${(l.lastMs / 1000).toFixed(1)}초 · ${l.lastOut}`
+    : l.models.some((m) => m.installed) ? '처음 한 번은 모델을 불러오고 지시문을 계산하느라 몇 초 더 걸립니다.' : '모델을 받으면 인터넷 없이도 명령을 알아듣습니다.'
+}
+$<HTMLSelectElement>('#as-engine').onchange = (e) => saveSetting({ assistEngine: (e.target as HTMLSelectElement).value as AssistEngine }).then(() => { if (Capacitor.isNativePlatform()) void Nungil.llm({}).then(showLlm).catch(() => {}) })
 
 $<HTMLSelectElement>('#mic-rec').onchange = (e) => saveSetting({ micRecord: (e.target as HTMLSelectElement).value })
 $<HTMLSelectElement>('#mic-tr').onchange = (e) => saveSetting({ micTranslate: (e.target as HTMLSelectElement).value })
 $<HTMLSelectElement>('#rec-lang').onchange = (e) => saveSetting({ recLang: (e.target as HTMLSelectElement).value })
 
-// ── ChatGPT 구독 로그인 ──
+// ── ChatGPT 구독 로그인 · 모델 선택 ──
+const CG_CUSTOM = '__custom__'
+const CG_FALLBACK_MODELS = ['gpt-5-mini', 'gpt-5', 'gpt-5-nano', 'gpt-4.1-mini', 'gpt-4.1', 'gpt-4o-mini', 'gpt-4o', 'o4-mini']
+let cgState: ChatGptState = { signedIn: false, email: '', model: 'gpt-5-mini', models: CG_FALLBACK_MODELS }
 function showCg(c: ChatGptState) {
+  cgState = c
   $('#cg-who').textContent = c.signedIn ? (c.email || '로그인됨') : '로그인 안 됨'
   $('#cg-sign').hidden = c.signedIn
-  $('#cg-model-row').hidden = !c.signedIn
+  $('#cg-refresh').hidden = !c.signedIn
   $('#cg-actions').hidden = !c.signedIn
   const sel = $<HTMLSelectElement>('#cg-model'); sel.innerHTML = ''
-  for (const m of c.models.length ? c.models : [c.model].filter(Boolean)) { const o = document.createElement('option'); o.value = m; o.textContent = m; sel.append(o) }
-  sel.value = c.model
+  const cur = (c.model || 'gpt-5-mini').trim()
+  const base = c.models?.length ? c.models : CG_FALLBACK_MODELS
+  const list = [...new Set([...base, ...(cur ? [cur] : [])])]
+  for (const m of list) { const o = document.createElement('option'); o.value = m; o.textContent = m; sel.append(o) }
+  const customOpt = document.createElement('option'); customOpt.value = CG_CUSTOM; customOpt.textContent = '직접 입력…'; sel.append(customOpt)
+  sel.value = cur
+  $('#cg-custom-form').hidden = true
+  $('#cg-model-note').textContent = c.signedIn
+    ? (c.modelsLoaded ? `현재 선택: ${cur} · 계정 모델 ${c.serverCount ?? base.length}개 불러옴` : `현재 선택: ${cur} · 기본 목록(새로고침으로 계정 모델 불러오기)`)
+    : `현재 선택: ${cur} · 로그인하면 계정에서 쓸 수 있는 모델 목록을 불러옵니다.`
 }
 $('#cg-sign').onclick = () => {
   toast('브라우저에서 ChatGPT에 로그인하세요')
   Nungil.chatgpt({ action: 'signIn' }).then((c) => { showCg(c); toast('ChatGPT에 연결했습니다') }).catch(fail)
 }
 $('#cg-out').onclick = () => Nungil.chatgpt({ action: 'signOut' }).then((c) => { showCg(c); toast(c.warning ?? '로그아웃했습니다', !!c.warning) }).catch(fail)
-$('#cg-test').onclick = () => Nungil.chatgpt({ action: 'test' }).then((r) => toast(`ChatGPT: ${r.text}`)).catch(fail)
-$<HTMLSelectElement>('#cg-model').onchange = (e) => Nungil.chatgpt({ action: 'model', model: (e.target as HTMLSelectElement).value }).then(() => toast('저장했습니다')).catch(fail)
+$('#cg-refresh').onclick = () => {
+  toast('모델 목록을 불러오는 중…')
+  Nungil.chatgpt({ action: 'models' }).then((c) => { showCg(c); toast(`모델 ${c.serverCount ?? c.models.length}개를 불러왔습니다`) }).catch(fail)
+}
+$('#cg-test').onclick = () => Nungil.chatgpt({ action: 'test' }).then((r) => toast(`ChatGPT (${r.model}): ${r.text}`)).catch(fail)
+$<HTMLSelectElement>('#cg-model').onchange = (e) => {
+  const v = (e.target as HTMLSelectElement).value
+  if (v === CG_CUSTOM) {
+    $('#cg-custom-form').hidden = false
+    $<HTMLInputElement>('#cg-custom').value = cgState.model || ''
+    $<HTMLInputElement>('#cg-custom').focus()
+    return
+  }
+  $('#cg-custom-form').hidden = true
+  Nungil.chatgpt({ action: 'model', model: v }).then((c) => { showCg(c); toast(`모델을 ${c.model}(으)로 바꿨습니다`) }).catch(fail)
+}
+$('#cg-custom-form').onsubmit = (e) => {
+  e.preventDefault()
+  const v = $<HTMLInputElement>('#cg-custom').value.trim()
+  if (!v) { toast('모델 이름을 입력하세요', true); return }
+  Nungil.chatgpt({ action: 'model', model: v }).then((c) => { showCg(c); toast(`모델을 ${c.model}(으)로 바꿨습니다`) }).catch(fail)
+}
 
 // ── 녹음 ──
 let recState: RecorderState | null = null
@@ -1025,7 +1494,7 @@ $('#gt-off').onclick = () => Nungil.gtasks({ action: 'disconnect' }).then((g) =>
 $<HTMLSelectElement>('#gt-list').onchange = (e) => Nungil.gtasks({ action: 'list', id: (e.target as HTMLSelectElement).value }).then(showGt).catch(fail)
 
 // ── 리모컨 버튼 지정 ──
-const LEARNABLE: Command[] = ['ZOOM', 'NEXT', 'PREV', 'SELECT', 'BACK', 'TOGGLE']
+const LEARNABLE: Command[] = ['ZOOM', 'NEXT', 'PREV', 'SELECT', 'BACK', 'TOGGLE', 'SCREEN', 'ASSIST']
 async function refreshKeymap() {
   if (!Capacitor.isNativePlatform()) return
   const { keys, learning } = await Nungil.keyMapGet()
@@ -1059,6 +1528,10 @@ async function refreshPerms() {
   items.push({
     label: '캘린더', why: '오늘 일정을 대시보드에 띄웁니다', ok: p.calendar === 'granted',
     act: async () => { await need(['calendar']); await Nungil.screenRefresh(); await refreshPerms() },
+  })
+  items.push({
+    label: '캘린더 쓰기', why: '"헤이 이븐"으로 말한 일정을 폰 캘린더에 넣습니다', ok: p.calendarWrite === 'granted',
+    act: async () => { await need(['calendarWrite']); await Nungil.screenRefresh(); await refreshCalendars(); await refreshPerms() },
   })
   items.push({
     label: '위치', why: '시계 옆 지역·기온, 운전·걷기 거리', ok: p.location === 'granted',
@@ -1186,6 +1659,8 @@ async function listen() {
     drawPage(DEMO)
     markScreen(DEMO)
     showPower({ phone: 82, glasses: 64, glassesCharging: true, case: null })
+    showEnv({ region: '서울특별시 광진구', tempC: 7, sky: '흐림', rain: '16시 비 70%', rainDetail: '16시부터 비 예보 (70%)' })
+    showCg(cgState)
     showTimer({ label: '', totalMs: 300000, remainMs: 300000, running: false, finished: false })
     renderGestures()
     log('브라우저 미리보기입니다. 실제 동작은 폰 앱에서 확인하세요.')
@@ -1194,7 +1669,9 @@ async function listen() {
   await Nungil.addListener('status', (d) => setStatus(d.status, d.detail))
   await Nungil.addListener('screenPage', (d) => { drawPage(d); markScreen(d) })
   await Nungil.addListener('screen', markScreen)
-  await Nungil.addListener('drive', (d) => { if (modeKey === 'drive') showDrive(d) })
+  await Nungil.addListener('drive', (d) => { if (modeKey === 'drive' || modeKey === 'activity') showDrive(d) })
+  await Nungil.addListener('env', showEnv)
+  await Nungil.addListener('activity', showActivity)
   await Nungil.addListener('power', (p) => { showPower(p); if (!$('#tab-settings').hidden) void refreshGlasses().catch(() => {}) })
   await Nungil.addListener('timer', showTimer)
   await Nungil.addListener('recorder', (r) => { recStamp = Date.now(); if (modeKey === 'record') showRec(r) })
@@ -1204,13 +1681,23 @@ async function listen() {
   await Nungil.addListener('keyLearned', (d) => { toast(`${d.name} 버튼을 "${COMMAND_NAMES[d.command]}"에 지정했습니다`); void refreshKeymap() })
   await Nungil.addListener('gesture', (d) => feed('#events', `${GESTURE_NAMES[d.gesture] ?? d.gesture} → ${COMMAND_NAMES[d.command]}  [${d.kind ?? '?'}]`, 'cmd'))
   await Nungil.addListener('asrModels', (a) => { if (!$('#tab-settings').hidden) showModels(a) })
+  await Nungil.addListener('llm', (l) => { if (!$('#tab-settings').hidden) showLlm(l) })
+  // 폰 앱 화면이 닫혀 있던 동안 쌓인 로그를 먼저 채운다
+  await Nungil.logRecent({ n: 300 }).then((r) => r.lines.forEach((l) => log(l.line, '', l.t))).catch(() => {})
   await Nungil.addListener('log', (d) => log(d.line, '', d.t))
   await Nungil.addListener('pair', showPair)
+  await Nungil.addListener('assistant', showAssistant)
   await Nungil.addListener('glasses', (d) => {
     if (d.kind === 'ack') return
+    // 화면 조작 말고 다른 서비스가 보낸 신호(안경 설정·Even AI·화면 주인 등): 앱이 뜻을 풀어 준 글로 보여 준다.
+    // 아직 못 푼 신호(known = false)도 지우지 않고 서비스 이름과 "칸 번호=값"으로 보여 준다
+    if (d.kind === 'unknown') {
+      feed('#events', `${d.service ?? '신호'}: ${d.text ?? d.hex ?? ''}`, d.known ? 'sig' : 'raw')
+      return
+    }
     const what = d.type !== undefined ? EVENT_NAMES[d.type] ?? `type ${d.type}` : d.kind
     const src = d.source ? `, ${SOURCE_NAMES[d.source] ?? d.source}` : ''
-    const extra = d.kind === 'list' ? `, ${d.index}번 "${d.item}"` : d.kind === 'unknown' ? ` ${d.hex}` : ''
+    const extra = d.kind === 'list' ? `, ${d.index}번 "${d.item}"` : ''
     feed('#events', `${what}${src}${extra}`)
   })
   await Nungil.addListener('command', (d) => feed('#events', `명령 ${d.command} (${d.from === 'remote' ? '리모컨' : '안경'})`, 'cmd'))
@@ -1246,8 +1733,10 @@ async function listen() {
   })
   const s = await Nungil.status()
   setStatus(s.status)
+  void autoConnect(s.status)
   markScreen(await Nungil.screenInfo())
   showPower(await Nungil.power())
+  void Nungil.env().then(showEnv).catch(() => {})
   showTimer(await Nungil.timer({}))
   await refreshSettings().catch(() => {})
   await refreshPerms()

@@ -120,4 +120,87 @@ class ProtocolTest {
         "080310792a1a08051207645f636c6f636b180320d83630013804420401020304",
         hex(EvenHub.imageRaw(5, "d_clock", 3, 7000, 1, byteArrayOf(1, 2, 3, 4), magic = 121)),
     )
+
+    // ── 다른 서비스의 신호 ──
+    // 아래 16진수는 펌웨어 2.5.0.14 안경에서 "헤이 이븐"을 불렀을 때 실제로 받은 것(2026-12-10 앱 로그)
+    private val WAKE = "080110071a0808011a040801100170a8fbcfd70d"
+    private val EXIT = "080110081a02080370a8fbcfd70d"
+
+    @Test fun evenAiWakeAndExitFromCapture() {
+        val wake = EvenAi.decode(h(WAKE))!!
+        assertTrue(wake.wake && !wake.exit)
+        assertEquals(7, wake.magic)
+        val exit = EvenAi.decode(h(EXIT))!!
+        assertTrue(exit.exit && !exit.wake)
+        assertEquals("깨어남과 끝냄에 같은 회차 번호가 온다", wake.session, exit.session)
+        assertTrue(wake.session != 0)
+        // 우리가 보내는 닫기 요청은 안경이 스스로 끝낼 때 보내는 것과 같은 바이트다(메시지 번호만 다름)
+        assertEquals(EXIT, hex(EvenAi.ctrl(EvenAi.Status.EXIT, 8, wake.session)))
+        assertEquals("080110641a020803", hex(EvenAi.ctrl(EvenAi.Status.EXIT, 100)))
+        assertEquals("깨어남(헤이 이븐) #7", EvenAi.describe(wake))
+        assertEquals("끝냄", EvenAi.describe(exit, magic = false))
+    }
+
+    @Test fun evenAiAskAndReplyCarryText() {
+        val ask = PbReader.parse(EvenAi.ask("내일 날씨", 1, 101, 5))!!
+        assertEquals(EvenAi.Cmd.ASK, ask.uint(1)); assertEquals(101, ask.uint(2)); assertEquals(5, ask.uint(14))
+        assertEquals("내일 날씨", ask.message(5)!!.string(4)); assertEquals(1, ask.message(5)!!.uint(1))
+        val reply = PbReader.parse(EvenAi.reply("맑아요", 2, true, 102))!!
+        assertEquals(EvenAi.Cmd.REPLY, reply.uint(1))
+        assertEquals("맑아요", reply.message(7)!!.string(4)); assertEquals(1, reply.message(7)!!.uint(6)); assertTrue(!reply.has(14))
+    }
+
+    @Test fun syncInfoFromCapture() {
+        assertEquals(SyncInfo.State(224, 7), SyncInfo.decode(h("08011a0508e0011007")))
+        assertEquals(SyncInfo.State(224, 0), SyncInfo.decode(h("08011a0308e001")))
+        assertEquals(SyncInfo.State(224, 279), SyncInfo.decode(h("08011a0608e001109702")))
+    }
+
+    /** 자동 밝기가 바뀔 때마다 오던 상태 보고와 같은 모양(받은 것의 머리: 0802 10.. 2227 …) */
+    private fun settingReport(magic: Int, level: Int) = PbWriter().uint(1, 2).uint(2, magic).message(4) {
+        uint(1, 1); uint(2, level); uint(3, 2); uint(4, 3); string(5, "2.5.0.14"); string(6, "2.5.0.14")
+        uint(7, 1); uint(8, 30); uint(10, 1); uint(12, 47); uint(18, 1)
+    }.toByteArray()
+
+    @Test fun signalsGetMeaning() {
+        val wake = Signals.describe(0x07, 0x01, h(WAKE))
+        assertEquals("Even AI", wake.service); assertEquals("깨어남(헤이 이븐)", wake.text); assertTrue(wake.known)
+        assertEquals("끝냄", Signals.describe(0x07, 0x01, h(EXIT)).text)
+        val over = Signals.describe(0x0d, 0x01, h("08011a0508e0011007"))
+        assertEquals("화면 주인", over.service); assertEquals("눈길 위에 뜬 화면: Even AI", over.text)
+        assertEquals("눈길 화면이 보임", Signals.describe(0x0d, 0x01, h("08011a0308e001")).text)
+        assertEquals("눈길 위에 뜬 화면: 이름 모르는 화면(279)", Signals.describe(0x0d, 0x01, h("08011a0608e001109702")).text)
+
+        val report = settingReport(17, 35)
+        assertTrue(hex(report), hex(report).startsWith("080210112227"))
+        val st = Signals.describe(0x09, 0x01, report)
+        assertEquals("안경 설정", st.service); assertTrue(st.known)
+        assertEquals("배터리 47% · 밝기 35(자동) · 고개 들면 켜기 30° · 착용 감지 켬 · 방해 금지 끔 · 화면 위치 가로 3 세로 2 · 펌웨어 2.5.0.14", st.text)
+
+        val case = Signals.describe(0x81, 0x01, PbWriter().uint(1, 1).uint(2, 5).message(3) { uint(1, 80); uint(2, 1); uint(3, 1); uint(4, 1) }.toByteArray())
+        assertEquals("안경집", case.service); assertEquals("배터리 80% 충전 중 · 뚜껑 열림 · 안경 들어 있음", case.text)
+    }
+
+    @Test fun repeatedStatusReportsShowOnlyWhatChanged() {
+        val t = Signals.Tracker()
+        assertTrue(t.line(0x09, 0x01, settingReport(17, 35)).text.startsWith("배터리 47% · 밝기 35(자동)"))
+        assertEquals("밝기 35(자동) → 50(자동)", t.line(0x09, 0x01, settingReport(18, 50)).text)
+        assertEquals("같은 상태를 다시 알림", t.line(0x09, 0x01, settingReport(19, 50)).text)
+        // 다른 서비스의 신호가 사이에 끼어도 견줄 짝은 그대로다
+        t.line(0x0d, 0x01, h("08011a0308e001"))
+        assertEquals("밝기 50(자동) → 70(자동)", t.line(0x09, 0x01, settingReport(20, 70)).text)
+    }
+
+    @Test fun undecodedSignalsAreKeptWithFieldDump() {
+        val pb = PbWriter().uint(1, 3).message(4) { uint(1, 2); string(2, "ab") }.bytes(6, byteArrayOf(0x00, 0xff.toByte())).toByteArray()
+        val l = Signals.describe(0x2b, 0x01, pb)
+        assertEquals("서비스 0x2b", l.service); assertTrue(!l.known)
+        assertEquals("1=3 4={1=2 2=\"ab\"} 6=00ff", l.text)
+        // 이름은 알지만 모양을 모르는 서비스(알림 0x04)도 지우지 않는다
+        val n = Signals.describe(0x04, 0x01, PbWriter().uint(1, 9).uint(2, 1).toByteArray())
+        assertEquals("알림", n.service); assertEquals("1=9 2=1", n.text); assertTrue(!n.known)
+        val bad = Signals.describe(0x09, 0x01, byteArrayOf(0x0a, 0x05, 0x01))
+        assertTrue(!bad.known && bad.text.startsWith("풀 수 없는 바이트 0a0501"))
+        assertArrayEquals(pb, EvenHub.unhex(hex(pb)))
+    }
 }

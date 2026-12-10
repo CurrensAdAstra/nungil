@@ -12,7 +12,6 @@ import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Looper
 import com.cortana.nungil.Hub
-import com.cortana.nungil.hud.Pages
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
@@ -148,20 +147,6 @@ object ActivityTracker {
     }
 
     fun overlay(): String? = kind?.let { "${it.title} %.1fkm".format(distanceM / 1000) }
-
-    fun cardLines(): List<String> {
-        val k = kind
-        return if (k != null) listOfNotNull(
-            "● ${k.title} " + Pages.mmss(elapsedMs()),
-            "%.2fkm".format(distanceM / 1000) + (paceText()?.let { "   $it" } ?: ""),
-            sessionSteps()?.let { "${"%,d".format(it)}걸음" },
-            stepsToday?.let { "오늘 ${"%,d".format(it)}걸음" },
-        ) else listOfNotNull(
-            stepsToday?.let { "오늘 ${"%,d".format(it)}걸음" } ?: "걸음 수: 활동 권한 필요",
-            lastSession?.let { "지난 기록: $it" },
-            "탭해서 걷기·자전거 시작",
-        )
-    }
 
     fun toMap(): Map<String, Any?> = mapOf(
         "stepsToday" to stepsToday, "kind" to kind?.name, "elapsedMs" to elapsedMs(), "distanceM" to distanceM,

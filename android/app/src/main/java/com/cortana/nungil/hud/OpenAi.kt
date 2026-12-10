@@ -11,9 +11,14 @@ object OpenAi {
         append('"')
     }
 
+    /**
+     * 묻는 말(input)은 메시지 목록으로 보낸다. ChatGPT 로그인으로 쓰는 서버는 글 하나를 받지 않는다
+     * (400 {"detail":"Input must be a list"}). API 키로 쓰는 OpenAI API도 이 꼴을 받는다.
+     */
     fun requestBody(model: String, instructions: String, input: String, stream: Boolean = false) =
-        "{\"model\":${quote(model)},\"instructions\":${quote(instructions)},\"input\":${quote(input)},\"store\":false" +
-            (if (stream) ",\"stream\":true}" else "}")
+        "{\"model\":${quote(model)},\"instructions\":${quote(instructions)}," +
+            "\"input\":[{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":${quote(input)}}]}]," +
+            "\"store\":false" + (if (stream) ",\"stream\":true}" else "}")
 
     /** 응답에서 글자만: output_text 또는 output[].content[].text (type=output_text) */
     @Suppress("UNCHECKED_CAST")

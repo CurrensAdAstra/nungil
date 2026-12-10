@@ -152,6 +152,8 @@ button.icon { border: 0; background: transparent; font-size: 22px; line-height: 
 .stt-result { margin-top: 10px; padding-top: 12px; border-top: 1px solid var(--rule); font-size: 19px; font-weight: 600; line-height: 1.45; min-height: 1.5em; color: var(--slate); }
 .stt-result.ok { color: var(--ok); }
 .stt-result.bad { color: var(--bad); font-size: 15px; font-weight: 400; }
+/* 비서의 답: 여러 줄(할 일·일정을 넣은 알림, 길안내 후보)을 그대로 보인다 */
+.stt-result.as-answer { white-space: pre-wrap; font-size: 16px; }
 
 /* 기록 목록 */
 .feed { list-style: none; margin: 0; padding: 0; font-size: 14px; }
@@ -210,12 +212,20 @@ button.icon { border: 0; background: transparent; font-size: 22px; line-height: 
 .nav input[type=search] { flex: 1; min-width: 0; }
 .nav-results { list-style: none; margin: 10px 0; padding: 0; display: grid; gap: 6px; }
 .place { display: grid; gap: 2px; width: 100%; text-align: left; padding: 10px 12px; }
+/* TMAP 앱 길안내 따라가기: 읽은 목적지, 상태, (못 정했을 때) 고를 후보 */
+.tmap-follow { border: 1px solid var(--rule); border-radius: 12px; padding: 10px 12px; margin: 0 0 10px; }
+.tmap-follow .nav-now { margin: 0; }
+.tmap-follow .nav-results { margin: 0; }
+.tmap-follow .nav-results:not(:empty) { margin-top: 8px; }
+.tmap-follow .row-buttons { margin: 0; }
+.tmap-follow .row-buttons button:not([hidden]) { margin-top: 8px; }
 .gestures { display: grid; gap: 8px; margin: 8px 0 10px; }
 .gestures select, .stt-card select { max-width: 55%; }
 .stt-card h3 { margin-top: 0; }
 .stt-card .row-between:last-of-type { border-bottom: 0; }
-#tmap-form { display: flex; gap: 8px; }
-#tmap-form input { flex: 1; min-width: 0; }
+#tmap-form, #cg-custom-form { display: flex; gap: 8px; }
+#tmap-form input, #cg-custom-form input { flex: 1; min-width: 0; }
+#cg-model-row select { max-width: 190px; }
 
 /* ── 배터리 계기: 안경 화면의 칸 그림과 같은 말투 ── */
 .gauges { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 2px 0 16px; }
@@ -365,3 +375,16 @@ button.note.note .ico::after { content: ""; position: absolute; left: 9px; right
 
 .file-pick { display: block; position: relative; margin: 8px 0 4px; padding: 14px; border: 1px dashed var(--rule); border-radius: 12px; text-align: center; font-size: 14px; color: var(--ink); background: var(--paper); }
 .file-pick input { position: absolute; inset: 0; opacity: 0; width: 100%; }
+
+/* ── 날씨·비 예보 ── */
+.wx-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  margin: -6px 0 14px; padding: 9px 13px; border-radius: 12px;
+  background: var(--paper); border: 1px solid var(--rule); font-size: 13px; color: var(--slate);
+}
+.wx-rain { font-weight: 600; color: var(--slate); }
+.wx-rain.wet { color: var(--warn); }
+
+/* ── 걷기·자전거 기록 바 ── */
+.act-bar { margin: 0 0 10px; padding-bottom: 10px; border-bottom: 1px solid var(--rule); }
+.row-buttons.compact { margin: 0; flex-wrap: nowrap; }

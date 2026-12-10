@@ -53,10 +53,15 @@ object TodoStore {
 
 /** 오늘 일정: 폰의 캘린더(구글 캘린더 동기화분 포함)에서 읽는다. READ_CALENDAR 권한 필요. */
 object CalendarSource {
-    fun today(ctx: Context): List<CalEvent> {
-        if (ctx.checkSelfPermission(Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED) return emptyList()
+    fun today(ctx: Context): List<CalEvent> = day(ctx, LocalDate.now(ZoneId.systemDefault()))
+
+    /** 캘린더를 읽을 권한이 있는지 */
+    fun canRead(ctx: Context) = ctx.checkSelfPermission(Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED
+
+    /** 그날 하루의 일정(내일 일정 보기, 미리 알림) */
+    fun day(ctx: Context, day: LocalDate): List<CalEvent> {
+        if (!canRead(ctx)) return emptyList()
         val zone = ZoneId.systemDefault()
-        val day = LocalDate.now(zone)
         val begin = day.atStartOfDay(zone).toInstant().toEpochMilli()
         val end = day.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
         val proj = arrayOf(CalendarContract.Instances.TITLE, CalendarContract.Instances.BEGIN, CalendarContract.Instances.ALL_DAY, CalendarContract.Instances.END)

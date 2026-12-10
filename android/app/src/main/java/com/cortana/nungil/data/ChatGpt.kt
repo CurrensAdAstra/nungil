@@ -42,18 +42,41 @@ object ChatGpt {
     private fun get(k: String) = prefs?.getString(k, "") ?: ""
     private fun put(vararg kv: Pair<String, String>) { prefs?.edit()?.apply { kv.forEach { putString(it.first, it.second) } }?.apply() }
 
+    val DEFAULT_MODELS = listOf("gpt-5-mini", "gpt-5", "gpt-5-nano", "gpt-4.1-mini", "gpt-4.1", "gpt-4o-mini", "gpt-4o", "o4-mini")
+    const val DEFAULT_MODEL = "gpt-5-mini"
+
     val signedIn get() = get("refresh").isNotBlank() || (get("access").isNotBlank() && expiresAt() > System.currentTimeMillis())
     val email get() = get("email")
     var model: String
-        get() = get("model")
-        set(v) = put("model" to v)
+        get() = get("model").ifBlank { AppSettings.openAiModel.ifBlank { DEFAULT_MODEL } }
+        set(v) {
+            val clean = v.trim()
+            if (clean.isEmpty()) return
+            put("model" to clean)
+            AppSettings.openAiModel = clean
+            Hub.log("ChatGPT 모델 설정: $clean")
+            main.post { changed() }
+        }
     private fun expiresAt() = get("exp").toLongOrNull() ?: 0L
 
     /** 이 폰을 가리키는 고정 이름(인증 수단 아님) */
     private fun hostId(): String = get("hostId").ifBlank { "urn:uuid:${UUID.randomUUID()}".also { put("hostId" to it) } }
 
     private fun changed() = Hub.emit("chatgpt", status())
-    fun status(): Map<String, Any?> = mapOf("signedIn" to signedIn, "email" to email, "model" to model, "models" to get("models").split(',').filter { it.isNotBlank() })
+    fun serverModels(): List<String> = get("models").split(',').map { it.trim() }.filter { it.isNotBlank() }.distinct()
+    fun status(): Map<String, Any?> {
+        val fetched = serverModels()
+        val cur = model
+        val list = ((if (fetched.isNotEmpty()) fetched else DEFAULT_MODELS) + listOf(cur)).filter { it.isNotBlank() }.distinct()
+        return mapOf(
+            "signedIn" to signedIn,
+            "email" to email,
+            "model" to cur,
+            "models" to list,
+            "modelsLoaded" to fetched.isNotEmpty(),
+            "serverCount" to fetched.size,
+        )
+    }
 
     // ── 로그인 ──
     fun signIn(activity: Activity, cb: (String?) -> Unit) {
@@ -156,12 +179,28 @@ object ChatGpt {
 
     fun refreshModels(): List<String> {
         val (st, body) = http("GET", "$RESOURCE/models", bearer = accessToken())
-        if (st !in 200..299) error("모델 목록 실패 $st")
+        if (st !in 200..299) {
+            Hub.log("ChatGPT 모델 목록 실패($st): ${body.take(120)}")
+            error("모델 목록 실패 $st")
+        }
         val list = Oauth.listModels(body)
         put("models" to list.joinToString(","))
-        if (model.isBlank() || model !in list) Oauth.pickFast(list)?.let { model = it }
+        // 아직 사용자가 고른 모델이 없을 때만 빠른 기본 모델을 고른다(직접 고른 모델은 유지)
+        if (get("model").isBlank() && list.isNotEmpty()) {
+            Oauth.pickFast(list)?.let { put("model" to it); AppSettings.openAiModel = it }
+        }
+        Hub.log("ChatGPT 모델 목록 ${list.size}개 불러옴 (현재: $model)")
         main.post { changed() }
         return list
+    }
+
+    /** io 스레드에서 안전하게 모델 목록을 새로고침하고 메인 스레드로 결과를 알린다 */
+    fun refreshModelsAsync(cb: (String?) -> Unit) {
+        if (!signedIn) { main.post { cb("ChatGPT에 로그인하지 않았어요") }; return }
+        io.execute {
+            val r = runCatching { refreshModels() }
+            main.post { cb(r.exceptionOrNull()?.message) }
+        }
     }
 
     /** 한 번 묻기(스트림으로 받아 끝까지 모은다). 콜백은 메인 스레드 */
@@ -170,7 +209,8 @@ object ChatGpt {
         io.execute {
             val r = runCatching {
                 val tok = accessToken()
-                val m = model.ifBlank { refreshModels().let { model } }
+                if (get("model").isBlank()) runCatching { refreshModels() }
+                val m = model.ifBlank { DEFAULT_MODEL }
                 tok to m
             }
             val (tok, m) = r.getOrElse { e -> main.post { cb(null, e.message) }; return@execute }
@@ -185,7 +225,7 @@ object ChatGpt {
                     val code = c.responseCode
                     if (code !in 200..299) {
                         val t = c.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
-                        error(when (code) { 401 -> "로그인이 풀렸어요"; 429 -> "ChatGPT 사용 한도에 걸렸어요"; else -> "ChatGPT 응답 $code ${t.take(100)}" })
+                        error(when (code) { 401 -> "로그인이 풀렸어요"; 429 -> "ChatGPT 사용 한도에 걸렸어요"; else -> "ChatGPT 응답 $code ($m) ${t.take(100)}" })
                     }
                     val sse = Oauth.Sse()
                     c.inputStream.bufferedReader().useLines { lines ->

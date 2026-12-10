@@ -421,6 +421,8 @@ class G2Session(private val context: Context, private val listener: Listener) {
 
     /** 모든 수신 pb를 엿듣는다(배터리 알림 등) */
     @Volatile var onAnyPb: ((arm: Char, sid: Int, flag: Int, pb: ByteArray) -> Unit)? = null
+    /** 엿듣는 쪽이 더 있을 때("헤이 이븐" 신호 등). 세션 스레드에서 부른다 */
+    val pbTaps = java.util.concurrent.CopyOnWriteArrayList<(arm: Char, sid: Int, flag: Int, pb: ByteArray) -> Unit>()
 
     private fun waitAck(sid: Int, magic: Int, timeoutMs: Long = ACK_TIMEOUT_MS, cb: (EvenHub.Event?) -> Unit) {
         val key = "$sid:$magic"
@@ -504,6 +506,7 @@ class G2Session(private val context: Context, private val listener: Listener) {
         if (rawLog) listener.onRaw(arm.side, msg.sid, msg.flag, EvenHub.hex(msg.pb))
         // ack 매칭: sid + MagicRandom(필드 2)
         runCatching { onAnyPb?.invoke(arm.side, msg.sid, msg.flag, msg.pb) }
+        for (t in pbTaps) runCatching { t(arm.side, msg.sid, msg.flag, msg.pb) }
         if (msg.sid == Envelope.SID_EVENHUB) createResult?.let { cb ->
             val m = PbReader.parse(msg.pb)
             if (m != null && m.uint(1) == EvenHub.Cmd.OS_RESPONSE_CREATE) {

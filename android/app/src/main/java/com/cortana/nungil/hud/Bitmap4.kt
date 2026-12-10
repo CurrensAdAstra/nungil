@@ -177,89 +177,135 @@ object DotFont {
     }
 }
 
-/** 운전 방향 화살표 */
+/** 운전·걷기·자전거 방향 화살표(4배 크게 그려 부드럽게 줄인다) */
 object Arrows {
     enum class Kind { STRAIGHT, LEFT, RIGHT, SLIGHT_LEFT, SLIGHT_RIGHT, SHARP_LEFT, SHARP_RIGHT, UTURN, ARRIVE, NONE }
 
-    /** 화살표 모양만 잘라 size×size를 꽉 채우도록 키운다(굵기도 함께 커짐) */
+    private val cache = java.util.concurrent.ConcurrentHashMap<Long, Bitmap4>()
+
+    /**
+     * size×size 안에 여백(margin)을 두고 화살표를 그린다.
+     * 예전에는 1비트 직사각형 선을 겹친 뒤 그대로 늘려 계단과 각진 모서리가 도드라졌는데,
+     * 이제 4배 해상도(IconPen)로 곡선 회전과 둥근 화살촉을 직접 그려 자연스럽게 표현한다.
+     */
     fun drawFit(kind: Kind, size: Int, margin: Int = 2): Bitmap4 {
-        val src = draw(kind, size)
-        var x0 = size; var y0 = size; var x1 = -1; var y1 = -1
-        for (y in 0 until size) for (x in 0 until size) if (src[x, y] != 0) {
-            if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y
-        }
-        if (x1 < 0) return src
-        val bw = x1 - x0 + 1; val bh = y1 - y0 + 1
-        val room = size - 2 * margin
-        val k = minOf(room.toDouble() / bw, room.toDouble() / bh)
-        val ow = (bw * k).toInt(); val oh = (bh * k).toInt()
-        val ox = (size - ow) / 2; val oy = (size - oh) / 2
-        val out = Bitmap4(size, size)
-        for (y in 0 until oh) for (x in 0 until ow) {
-            val v = src[x0 + minOf(bw - 1, (x / k).toInt()), y0 + minOf(bh - 1, (y / k).toInt())]
-            if (v != 0) out[ox + x, oy + y] = v
-        }
-        return out
+        if (kind == Kind.NONE) return Bitmap4(size, size)
+        val key = (kind.ordinal.toLong() shl 32) or (size.toLong() shl 12) or (margin.coerceIn(0, 63).toLong())
+        return cache.getOrPut(key) { render(kind, size, margin) }
     }
 
-    /** size×size 비트맵에 회전 화살표를 그린다. 아래 중앙에서 출발해 꺾이는 모양. */
-    fun draw(kind: Kind, size: Int = 120): Bitmap4 {
-        val b = Bitmap4(size, size)
-        val s = size.toDouble()
-        val t = s * 0.14            // 줄기 굵기
-        val head = s * 0.30          // 화살촉 크기
-        val cx = s / 2
-        fun arrowTo(fromX: Double, fromY: Double, angleDeg: Double, len: Double) {
-            val a = Math.toRadians(angleDeg)
-            val ex = fromX + cos(a) * len; val ey = fromY - sin(a) * len
-            val bx = ex - cos(a) * head * 0.8; val by = ey + sin(a) * head * 0.8
-            b.thickLine(fromX, fromY, bx, by, t)
-            val px = -sin(a); val py = -cos(a)
-            b.fillPolygon(listOf(ex to ey, bx + px * head * 0.6 to by + py * head * 0.6, bx - px * head * 0.6 to by - py * head * 0.6))
+    /** size×size 비트맵에 회전 화살표를 그린다. 아래에서 출발해 부드럽게 꺾이는 모양. */
+    fun draw(kind: Kind, size: Int = 120): Bitmap4 = drawFit(kind, size, margin = maxOf(2, size / 24))
+
+    private fun render(kind: Kind, size: Int, margin: Int): Bitmap4 {
+        if (kind == Kind.NONE) return Bitmap4(size, size)
+        val pen = IconPen(size, size, k = 4)
+        val room = (size - 2 * margin).coerceAtLeast(16).toDouble()
+        val sc = room / 100.0
+        val ox = margin.toDouble()
+        val oy = margin.toDouble()
+        val t = 15.0 * sc            // 줄기 굵기
+        val mirror = kind == Kind.LEFT || kind == Kind.SLIGHT_LEFT || kind == Kind.SHARP_LEFT
+        fun mx(x: Double) = if (mirror) 100.0 - x else x
+        fun ma(deg: Double) = if (mirror) 180.0 - deg else deg
+        fun sx(x: Double) = ox + x * sc
+        fun sy(y: Double) = oy + y * sc
+
+        fun stem(x1: Double, y1: Double, x2: Double, y2: Double, width: Double = t, v: Int = 15) =
+            pen.line(sx(mx(x1)), sy(y1), sx(mx(x2)), sy(y2), width, v)
+
+        /** 중심(cx, cy), 반지름 r인 원호를 a0→a1도(3시=0, 시계 방향)로 부드럽게 그린다 */
+        fun curve(cx: Double, cy: Double, r: Double, a0: Double, a1: Double) {
+            val n = maxOf(16, (Math.abs(a1 - a0) / 3).toInt())
+            var px = mx(cx + r * cos(Math.toRadians(a0)))
+            var py = cy + r * sin(Math.toRadians(a0))
+            for (i in 1..n) {
+                val a = Math.toRadians(a0 + (a1 - a0) * i / n)
+                val x = mx(cx + r * cos(a))
+                val y = cy + r * sin(a)
+                pen.line(sx(px), sy(py), sx(x), sy(y), t)
+                px = x; py = y
+            }
         }
-        val baseY = s * 0.95
-        val elbowY = s * 0.50
+
+        /** 모서리가 부드럽고 뒤쪽이 살짝 패인 현대식 내비게이션 화살촉(angleDeg: 0=오른쪽, 90=위, 180=왼쪽, -90=아래) */
+        fun head(tipX: Double, tipY: Double, angleDeg: Double, hl: Double = 28.0, hw: Double = 22.0, notch: Double = 5.5) {
+            val a = Math.toRadians(ma(angleDeg))
+            val ux = cos(a); val uy = -sin(a)
+            val px = -uy; val py = ux
+            val r = 2.6
+            val ex = mx(tipX); val ey = tipY
+            val tx = ex - ux * r; val ty = ey - uy * r
+            val wbx = ex - ux * (hl - r); val wby = ey - uy * (hl - r)
+            val lx = wbx + px * (hw - r); val ly = wby + py * (hw - r)
+            val rx = wbx - px * (hw - r); val ry = wby - py * (hw - r)
+            val nx = ex - ux * (hl - notch); val ny = ey - uy * (hl - notch)
+            pen.poly(sx(tx) to sy(ty), sx(lx) to sy(ly), sx(nx) to sy(ny), sx(rx) to sy(ry))
+            val edge = r * 2 * sc
+            pen.line(sx(tx), sy(ty), sx(lx), sy(ly), edge)
+            pen.line(sx(tx), sy(ty), sx(rx), sy(ry), edge)
+            pen.line(sx(lx), sy(ly), sx(nx), sy(ny), edge)
+            pen.line(sx(rx), sy(ry), sx(nx), sy(ny), edge)
+        }
+
         when (kind) {
             Kind.NONE -> {}
-            Kind.STRAIGHT -> arrowTo(cx, baseY, 90.0, s * 0.88)
-            Kind.ARRIVE -> {
-                b.fillCircle(cx, s * 0.40, s * 0.26)
-                b.fillCircle(cx, s * 0.40, s * 0.11, 0)
-                b.fillPolygon(listOf(cx - s * 0.19 to s * 0.58, cx + s * 0.19 to s * 0.58, cx to s * 0.95))
+            Kind.STRAIGHT -> {
+                stem(50.0, 91.0, 50.0, 26.0)
+                head(50.0, 7.0, 90.0, hl = 30.0, hw = 24.0)
             }
             Kind.LEFT, Kind.RIGHT -> {
-                val dir = if (kind == Kind.LEFT) -1 else 1
-                val sx = cx - dir * s * 0.12
-                b.thickLine(sx, baseY, sx, elbowY - t / 2, t)
-                arrowTo(sx - dir * t / 2, elbowY, if (dir < 0) 180.0 else 0.0, s * 0.42)
+                // 아래에서 올라와 90도 원호로 자연스럽게 꺾여 나아가는 회전
+                stem(20.0, 90.0, 20.0, 56.0)
+                curve(40.0, 56.0, 20.0, 180.0, 270.0)
+                stem(40.0, 36.0, 72.0, 36.0)
+                head(91.0, 36.0, 0.0, hl = 28.0, hw = 22.0)
             }
             Kind.SLIGHT_LEFT, Kind.SLIGHT_RIGHT -> {
-                val dir = if (kind == Kind.SLIGHT_LEFT) -1 else 1
-                b.thickLine(cx, baseY, cx, elbowY + s * 0.05, t)
-                arrowTo(cx, elbowY + s * 0.08, if (dir < 0) 135.0 else 45.0, s * 0.50)
+                // 45도 완만한 원호 회전
+                stem(34.0, 91.0, 34.0, 62.0)
+                curve(62.0, 62.0, 28.0, 180.0, 225.0)
+                val sx0 = 62.0 - 28.0 * cos(Math.PI / 4)
+                val sy0 = 62.0 - 28.0 * sin(Math.PI / 4)
+                val c45 = cos(Math.PI / 4)
+                stem(sx0, sy0, sx0 + 24.0 * c45, sy0 - 24.0 * c45)
+                head(sx0 + 44.0 * c45, sy0 - 44.0 * c45, 45.0, hl = 28.0, hw = 22.0)
             }
             Kind.SHARP_LEFT, Kind.SHARP_RIGHT -> {
-                val dir = if (kind == Kind.SHARP_LEFT) -1 else 1
-                b.thickLine(cx, baseY, cx, s * 0.30, t)
-                arrowTo(cx, s * 0.32, if (dir < 0) 225.0 else -45.0, s * 0.48)
+                // 135도 급회전 원호
+                stem(26.0, 91.0, 26.0, 36.0)
+                curve(44.0, 36.0, 18.0, 180.0, 315.0)
+                val c45 = cos(Math.PI / 4)
+                val sx0 = 44.0 + 18.0 * c45
+                val sy0 = 36.0 - 18.0 * c45
+                stem(sx0, sy0, sx0 + 24.0 * c45, sy0 + 24.0 * c45)
+                head(sx0 + 44.0 * c45, sy0 + 44.0 * c45, -45.0, hl = 28.0, hw = 22.0)
             }
             Kind.UTURN -> {
-                val r = s * 0.20
-                val rx = cx + r; val lx = cx - r
-                b.thickLine(rx, baseY, rx, s * 0.40, t)
-                // 위쪽 반원
-                for (i in 0..24) {
-                    val a1 = Math.PI * i / 24; val a2 = Math.PI * (i + 1) / 24
-                    b.thickLine(cx + r * cos(a1), s * 0.40 - r * sin(a1), cx + r * cos(a2), s * 0.40 - r * sin(a2), t)
-                }
-                arrowTo(lx, s * 0.40, -90.0, s * 0.42)
+                // 오른쪽에서 올라와 둥근 반원을 돌아 왼쪽 아래로
+                stem(72.0, 91.0, 72.0, 36.0)
+                curve(50.0, 36.0, 22.0, 0.0, -180.0)
+                stem(28.0, 36.0, 28.0, 64.0)
+                head(28.0, 84.0, -90.0, hl = 26.0, hw = 21.0)
+            }
+            Kind.ARRIVE -> {
+                // 원과 정확히 접선으로 이어지는 부드러운 위치 핀
+                val cx = 50.0; val cy = 36.0; val r = 26.0; val tipY = 89.0
+                val dy = tipY - cy
+                val sinA = r / dy; val cosA = Math.sqrt(1.0 - sinA * sinA)
+                val tx = r * cosA; val ty = cy + r * sinA
+                pen.circle(sx(cx), sy(cy), r * sc)
+                pen.poly(sx(cx - tx) to sy(ty), sx(cx + tx) to sy(ty), sx(cx) to sy(tipY))
+                pen.circle(sx(cx), sy(tipY - 2.0), 2.5 * sc)
+                pen.circle(sx(cx), sy(cy), 10.5 * sc, 0)
+                pen.line(sx(35.0), sy(94.5), sx(65.0), sy(94.5), 3.0 * sc, 7)
             }
         }
-        return b
+        return pen.done()
     }
 
     /**
-     * TMAP 자동차 경로안내 turnType → 화살표. SK open API 문서의 표를 모두 옮겼다.
+     * TMAP 자동차·보행자 경로안내 turnType → 화살표. SK open API 문서의 표를 모두 옮겼다.
      * 예전에는 일부 번호만 있어서 지하차도·고가도로·터널·교량·도시고속도로처럼 "그대로 직진"인 곳에서 화살표가 비었다.
      * 방향을 번호만으로 알 수 없는 것(15 P턴, 123·124 옆길 등)과 모르는 번호는 NONE → forGuide가 안내 문장에서 찾는다.
      */
@@ -268,14 +314,15 @@ object Arrows {
         in 54..63 -> Kind.STRAIGHT                    // 1~10차선으로
         103, 106, 113, 116 -> Kind.STRAIGHT           // 전방 고속도로·도시고속도로 입구·출구
         119, 120, 121, 122, 130 -> Kind.STRAIGHT      // 지하차도, 고가도로, 터널, 교량, 토끼굴 진입
+        125, 126, 127, 128, 129, 211, 218 -> Kind.STRAIGHT // 육교, 지하보도, 계단, 경사로, 횡단보도, 엘리베이터
         142 -> Kind.STRAIGHT                          // 12시 방향
-        12, 139, 75, 76 -> Kind.LEFT                  // 좌회전, 9시 방향, 첫·두 번째 왼쪽 길
-        13, 133, 73, 74 -> Kind.RIGHT                 // 우회전, 3시 방향, 첫·두 번째 오른쪽 길
+        12, 139, 75, 76, 212 -> Kind.LEFT             // 좌회전, 9시 방향, 첫·두 번째 왼쪽 길, 좌측 횡단보도
+        13, 133, 73, 74, 213 -> Kind.RIGHT            // 우회전, 3시 방향, 첫·두 번째 오른쪽 길, 우측 횡단보도
         14, 136 -> Kind.UTURN                         // U턴, 6시 방향
-        16, 137, 138 -> Kind.SHARP_LEFT               // 8시 방향 좌회전, 7·8시 방향
-        19, 134, 135 -> Kind.SHARP_RIGHT              // 4시 방향 우회전, 4·5시 방향
-        17, 140, 141 -> Kind.SLIGHT_LEFT              // 10시 방향 좌회전, 10·11시 방향
-        18, 131, 132 -> Kind.SLIGHT_RIGHT             // 2시 방향 우회전, 1·2시 방향
+        16, 137, 138, 214 -> Kind.SHARP_LEFT          // 8시 방향 좌회전, 7·8시 방향, 8시 횡단보도
+        19, 134, 135, 217 -> Kind.SHARP_RIGHT         // 4시 방향 우회전, 4·5시 방향, 4시 횡단보도
+        17, 140, 141, 215 -> Kind.SLIGHT_LEFT         // 10시 방향 좌회전, 10·11시 방향, 10시 횡단보도
+        18, 131, 132, 216 -> Kind.SLIGHT_RIGHT        // 2시 방향 우회전, 1·2시 방향, 2시 횡단보도
         44, 52, 118 -> Kind.SLIGHT_LEFT               // 왼쪽, 왼쪽 차선, 왼쪽 방향
         43, 53, 117 -> Kind.SLIGHT_RIGHT              // 오른쪽, 오른쪽 차선, 오른쪽 방향
         102, 105, 112, 115 -> Kind.SLIGHT_LEFT        // 왼쪽 고속도로·도시고속도로 입구·출구

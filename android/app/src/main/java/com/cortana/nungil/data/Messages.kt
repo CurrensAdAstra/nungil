@@ -1,6 +1,9 @@
 package com.cortana.nungil.data
 
 import android.app.Notification
+import android.app.PendingIntent
+import android.app.RemoteInput
+import android.content.Intent
 import android.content.ComponentName
 import android.content.Context
 import android.os.Bundle
@@ -87,6 +90,43 @@ object MessageStore {
 }
 
 /**
+ * 알림의 "답장"(빠른 답장) 길. 알림 이름표(sbn.key = Msg.key) → 보낼 길. 알림이 사라지면 같이 지운다.
+ * 보내는 것은 사용자가 안경에서 확인(오른쪽 탭)했을 때만 한다: 이 저장소는 길만 쥐고 있고, 스스로 보내는 일은 없다.
+ */
+object ReplyStore {
+    class Handle(val intent: PendingIntent, val inputs: Array<RemoteInput>)
+    private val handles = java.util.concurrent.ConcurrentHashMap<String, Handle>()
+
+    /** 실제로 보내기(모의 시험에서는 바꿔 끼운다): 알림의 답장 칸에 글을 넣고 그 동작을 실행한다 */
+    internal var deliver: (Context, Handle, String) -> Unit = { ctx, h, text ->
+        val intent = Intent()
+        val results = Bundle()
+        for (r in h.inputs) results.putCharSequence(r.resultKey, text)
+        RemoteInput.addResultsToIntent(h.inputs, intent, results)
+        h.intent.send(ctx, 0, intent)
+    }
+
+    /** 알림에 글을 써넣는 답장 동작이 있으면 기억한다(없으면 지운다) */
+    fun put(key: String, n: Notification) {
+        val h = n.actions?.firstNotNullOfOrNull { a ->
+            val inputs = a.remoteInputs?.filter { it.allowFreeFormInput }.orEmpty()
+            val send = a.actionIntent
+            if (inputs.isEmpty() || send == null) null else Handle(send, inputs.toTypedArray())
+        }
+        if (h != null) handles[key] = h else handles.remove(key)
+    }
+    internal fun putHandle(key: String, h: Handle) { handles[key] = h }
+    fun remove(key: String) { handles.remove(key) }
+    fun canReply(key: String) = handles.containsKey(key)
+
+    /** 보냈으면 null, 못 보냈으면 까닭 */
+    fun send(ctx: Context, key: String, text: String): String? {
+        val h = handles[key] ?: return "답장할 알림이 사라졌어요."
+        return runCatching { deliver(ctx, h, text); null }.getOrElse { "보내지 못했어요.\n${it.message ?: it.javaClass.simpleName}" }
+    }
+}
+
+/**
  * 알림 리스너. 설정 > 알림 > 기기 및 앱 알림(알림 접근) 에서 "눈길"을 허용해야 동작한다.
  * 같은 권한으로 미디어 세션(유튜브 뮤직 등)도 읽는다 → MediaWatcher.
  */
@@ -104,7 +144,10 @@ class NotifService : NotificationListenerService() {
         val active = runCatching { activeNotifications }.getOrNull() ?: return
         val found = ArrayList<Msg>()
         // 알림 하나를 읽다 문제가 생겨도(다른 앱이 넣은 알 수 없는 자료 등) 나머지는 계속 읽는다
-        for (sbn in active) runCatching { found += messagesIn(sbn) }
+        for (sbn in active) runCatching {
+            // 앱이 다시 켜졌을 때 이미 떠 있던 TMAP 길안내 알림도 읽는다(다음에 내용이 바뀔 때까지 기다리지 않게)
+            if (sbn.packageName in DriveSource.TMAP_PACKAGES) tmap(sbn) else found += messagesIn(sbn)
+        }
         val n = MessageStore.restore(found)
         if (n > 0) Hub.log("이미 와 있던 메시지 ${n}개의 내용을 읽어 왔습니다")
     }
@@ -114,6 +157,7 @@ class NotifService : NotificationListenerService() {
         val app = MessageStore.APPS[sbn.packageName] ?: return emptyList()
         val n = sbn.notification ?: return emptyList()
         if (n.flags and Notification.FLAG_GROUP_SUMMARY != 0) return emptyList()
+        ReplyStore.put(sbn.key, n)
         val ex = n.extras ?: return emptyList()
         val title = ex.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()
             ?: ex.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: ""
@@ -147,6 +191,7 @@ class NotifService : NotificationListenerService() {
         val app = MessageStore.APPS[sbn.packageName] ?: return
         val n = sbn.notification ?: return
         if (n.flags and Notification.FLAG_GROUP_SUMMARY != 0) { recount(); return }
+        ReplyStore.put(sbn.key, n)       // 답장 길은 알림이 다시 올 때마다 새것으로 바꿔 둔다
         val ex = n.extras ?: return
         // 알림에서 바로 답장하면 내 답장이 마지막 줄로 붙어서 알림이 다시 온다 → 새 메시지가 아니다
         if ((messagesArray(ex)?.lastOrNull() as? Bundle)?.let { fromMe(it) } == true) { recount(); return }
@@ -180,7 +225,7 @@ class NotifService : NotificationListenerService() {
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
         if (sbn.packageName in DriveSource.TMAP_PACKAGES) { DriveSource.onTmapGone(sbn.key); return }
-        if (MessageStore.APPS.containsKey(sbn.packageName)) recount()
+        if (MessageStore.APPS.containsKey(sbn.packageName)) { ReplyStore.remove(sbn.key); recount() }
     }
 
     private fun recount() {

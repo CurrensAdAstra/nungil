@@ -109,11 +109,15 @@ object Oauth {
         return null to "스트림이 끝나지 않고 끊김"
     }
 
-    /** /v1/models 응답에서 고를 수 있는 모델(visibility == "list") */
+    /** /v1/models 응답에서 고를 수 있는 모델(visibility == "hide" 제외). data[] 또는 models[], id 또는 slug 지원 */
     @Suppress("UNCHECKED_CAST")
     fun listModels(json: String): List<String> {
-        val data = (Json.parse(json) as? Map<String, Any?>)?.get("data") as? List<Any?> ?: return emptyList()
-        return data.mapNotNull { it as? Map<String, Any?> }.filter { (it["visibility"] ?: "list") == "list" }.mapNotNull { it["id"] as? String }
+        val root = Json.parse(json) as? Map<String, Any?> ?: return emptyList()
+        val data = (root["data"] as? List<Any?>) ?: (root["models"] as? List<Any?>) ?: return emptyList()
+        return data.mapNotNull { it as? Map<String, Any?> }
+            .filter { (it["visibility"] as? String ?: "list") != "hide" }
+            .mapNotNull { (it["id"] as? String ?: it["slug"] as? String)?.trim()?.takeIf { s -> s.isNotBlank() } }
+            .distinct()
     }
 
     /** 번역처럼 짧고 빠른 일에 알맞은 모델을 고른다(mini 우선) */

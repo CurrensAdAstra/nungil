@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  앱 설정(SharedPreferences)에는 TMAP 키와 ChatGPT·구글 로그인 토큰이 들어 있다.
+  이것이 폰 밖으로 실려 나가지 않게, 클라우드 백업과 기기 간 옮기기에서 앱 설정을 통째로 뺀다.
+  (클라우드 백업은 매니페스트의 allowBackup="false"로도 꺼 두었다. 안드로이드 12부터는 그것만으로 기기 간 옮기기가 막히지 않아서 이 파일이 필요하다)
+  설정을 새 폰으로 옮기려면 폰 앱의 "설정 내보내기"를 쓴다(키·토큰은 빠진다).
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="." />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="." />
+    </device-transfer>
+</data-extraction-rules>

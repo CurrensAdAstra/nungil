@@ -1,6 +1,7 @@
 package com.cortana.nungil.audio
 
 import android.annotation.SuppressLint
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.media.AudioFormat
@@ -12,6 +13,7 @@ import android.os.HandlerThread
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.speech.RecognitionListener
+import android.speech.RecognitionService
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import com.cortana.nungil.Hub
@@ -213,7 +215,7 @@ class SpeechStream(
         if (engine == "sherpa") {
             val m = SherpaModels.forLocale(locale())
             if (m != null) {
-                sherpa = SherpaListener(m, if (useGlasses) GlassesMic else PhoneMic, onPartial, onFinal, onStatus).also { it.start() }
+                sherpa = SherpaListener(m, if (useGlasses) GlassesMic else PhoneMic, locale, onPartial, onFinal, onStatus).also { it.start() }
                 return
             }
             onStatus("${locale()} 폰 안 모델이 없어 안드로이드 음성인식을 씁니다")
@@ -262,9 +264,17 @@ class SpeechStream(
     private fun listen() {
         recognizer?.let { runCatching { it.destroy() } }
         closePipe()
+        val eng = engine
         val r = runCatching {
-            if (engine != "android-online" && android.os.Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(ctx))
-                SpeechRecognizer.createOnDeviceSpeechRecognizer(ctx) else SpeechRecognizer.createSpeechRecognizer(ctx)
+            when {
+                eng.startsWith("service:") -> {
+                    val cn = ComponentName.unflattenFromString(eng.removePrefix("service:"))
+                    if (cn != null) SpeechRecognizer.createSpeechRecognizer(ctx, cn) else SpeechRecognizer.createSpeechRecognizer(ctx)
+                }
+                eng != "android-online" && android.os.Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(ctx) ->
+                    SpeechRecognizer.createOnDeviceSpeechRecognizer(ctx)
+                else -> SpeechRecognizer.createSpeechRecognizer(ctx)
+            }
         }.getOrNull()
         if (r == null) { onStatus("이 폰에서 음성인식을 쓸 수 없어요"); return }
         recognizer = r
@@ -291,7 +301,7 @@ class SpeechStream(
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, locale())
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, engine != "android-online")
+            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, eng == "android")
         }
         if (useGlasses) {
             val (rd, wr) = ParcelFileDescriptor.createPipe().let { it[0] to it[1] }
@@ -303,5 +313,22 @@ class SpeechStream(
             i.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
         }
         runCatching { r.startListening(i) }.onFailure { onStatus("듣기 시작 실패: ${it.message}") }
+    }
+
+    companion object {
+        /** 폰에 설치된 안드로이드 음성인식 서비스 목록(설정에서 직접 고를 수 있게) */
+        fun installedServices(ctx: Context): List<Map<String, String>> {
+            val pm = ctx.packageManager
+            return runCatching {
+                pm.queryIntentServices(Intent(RecognitionService.SERVICE_INTERFACE), 0).mapNotNull { ri ->
+                    val si = ri.serviceInfo ?: return@mapNotNull null
+                    val id = "service:" + ComponentName(si.packageName, si.name).flattenToString()
+                    val appLabel = runCatching { ri.loadLabel(pm)?.toString() }.getOrNull()?.trim().orEmpty()
+                    val shortPkg = si.packageName.substringAfterLast('.')
+                    val title = if (appLabel.isNotBlank()) "$appLabel ($shortPkg)" else si.packageName
+                    mapOf("id" to id, "title" to title)
+                }.distinctBy { it["id"] }
+            }.getOrDefault(emptyList())
+        }
     }
 }

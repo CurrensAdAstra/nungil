@@ -75,6 +75,10 @@ class PbMessage(private val fields: Map<Int, List<Any>>) {
     fun message(field: Int): PbMessage? = bytes(field)?.let { PbReader.parse(it) }
     fun strings(field: Int): List<String> =
         fields[field].orEmpty().filterIsInstance<ByteArray>().map { it.toString(Charsets.UTF_8) }
+    /** 들어 있는 칸 번호(처음 나온 순서) */
+    val fieldNumbers: Set<Int> get() = fields.keys
+    /** 그 칸의 값들: varint는 Long, 길이가 있는 값(문자열·하위 메시지·고정 폭)은 ByteArray */
+    fun values(field: Int): List<Any> = fields[field].orEmpty()
 }
 
 object PbReader {

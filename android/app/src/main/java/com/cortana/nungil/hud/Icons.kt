@@ -175,3 +175,201 @@ object MoveIcons {
     fun strip(): Bitmap4 = built.first
     val stripX: Int get() = built.second
 }
+
+/**
+ * 부드러운 그림을 그리는 붓: 네 배 크게 그린 뒤 줄여서 가장자리를 16단계 밝기로 다듬는다.
+ * 좌표는 완성된 그림 기준(px, 소수 가능). v = 밝기 0~15(0은 지우기).
+ */
+class IconPen(val w: Int, val h: Int, private val k: Int = 4) {
+    private val hi = Bitmap4(w * k, h * k)
+
+    fun circle(cx: Double, cy: Double, r: Double, v: Int = 15) = hi.fillCircle(cx * k, cy * k, r * k, v)
+    fun ring(cx: Double, cy: Double, r: Double, t: Double, v: Int = 15, inside: Int = 0) { circle(cx, cy, r, v); circle(cx, cy, r - t, inside) }
+    fun poly(vararg p: Pair<Double, Double>, v: Int = 15) = hi.fillPolygon(p.map { it.first * k to it.second * k }, v)
+    fun rect(x: Double, y: Double, rw: Double, rh: Double, v: Int = 15) = poly(x to y, x + rw to y, x + rw to y + rh, x to y + rh, v = v)
+
+    /** 둥근 끝 선 */
+    fun line(x1: Double, y1: Double, x2: Double, y2: Double, t: Double, v: Int = 15) {
+        hi.thickLine(x1 * k, y1 * k, x2 * k, y2 * k, t * k, v)
+        circle(x1, y1, t / 2, v); circle(x2, y2, t / 2, v)
+    }
+
+    /** 모서리가 둥근 네모(채움) */
+    fun rrect(x: Double, y: Double, rw: Double, rh: Double, r: Double, v: Int = 15) {
+        val q = minOf(r, rw / 2, rh / 2)
+        rect(x + q, y, rw - 2 * q, rh, v); rect(x, y + q, rw, rh - 2 * q, v)
+        circle(x + q, y + q, q, v); circle(x + rw - q, y + q, q, v); circle(x + q, y + rh - q, q, v); circle(x + rw - q, y + rh - q, q, v)
+    }
+
+    /** 모서리가 둥근 네모(테두리 굵기 t, 안쪽은 inside 밝기) */
+    fun frame(x: Double, y: Double, rw: Double, rh: Double, r: Double, t: Double, v: Int = 15, inside: Int = 0) {
+        rrect(x, y, rw, rh, r, v); rrect(x + t, y + t, rw - 2 * t, rh - 2 * t, maxOf(0.5, r - t), inside)
+    }
+
+    /** 원호(각도는 도, 3시 방향이 0, 시계 방향) */
+    fun arc(cx: Double, cy: Double, r: Double, a0: Double, a1: Double, t: Double, v: Int = 15) {
+        val n = maxOf(8, (Math.abs(a1 - a0) / 6).toInt())
+        var px = cx + r * Math.cos(Math.toRadians(a0)); var py = cy + r * Math.sin(Math.toRadians(a0))
+        for (i in 1..n) {
+            val a = Math.toRadians(a0 + (a1 - a0) * i / n)
+            val x = cx + r * Math.cos(a); val y = cy + r * Math.sin(a)
+            line(px, py, x, y, t, v); px = x; py = y
+        }
+    }
+
+    fun done(): Bitmap4 {
+        val out = Bitmap4(w, h)
+        for (y in 0 until h) for (x in 0 until w) {
+            var s = 0
+            for (j in 0 until k) for (i in 0 until k) s += hi[x * k + i, y * k + j]
+            out[x, y] = (s + k * k / 2) / (k * k)
+        }
+        return out
+    }
+}
+
+/**
+ * 홈 화면 카드 머리에 놓는 그림(56x56). 카드마다 하나: 일정·할 일·메시지·음악·이동·타이머·번역·녹음·텔레프롬프터.
+ * 밝기 두세 단계(밝은 선 15, 어두운 면 5~8)로 그려서 글자 기호(◆ ● ▶)보다 알아보기 쉽게 한다.
+ */
+object CardIcons {
+    const val SIZE = 56
+    private const val DIM = 6
+    private const val MID = 9
+
+    /** 일정: 달력. 몸통에 오늘 날짜 */
+    fun events(day: Int): Bitmap4 {
+        val p = IconPen(SIZE, SIZE)
+        p.rrect(5.0, 9.0, 46.0, 42.0, 7.0)                    // 달력 몸통(밝게)
+        p.rrect(8.0, 22.0, 40.0, 26.0, 4.0, 0)                // 날짜 칸을 판다
+        p.rrect(8.0, 22.0, 40.0, 26.0, 4.0, 2)                // 아주 옅은 바탕
+        for (x in listOf(18.0, 38.0)) { p.circle(x, 15.5, 3.2, 0); p.line(x, 4.5, x, 14.0, 3.6) }   // 고리 둘
+        val b = p.done()
+        val t = day.coerceIn(1, 31).toString()
+        val pitch = 3
+        DotFont.draw(b, t, 8 + (40 - DotFont.textWidth(t, pitch)) / 2, 25, pitch, 3, 15)
+        return b
+    }
+
+    /** 할 일: 집게판과 확인 목록 */
+    fun todos(): Bitmap4 {
+        val p = IconPen(SIZE, SIZE)
+        p.frame(8.0, 8.0, 40.0, 44.0, 6.0, 3.0, 15, 2)
+        p.rrect(19.0, 3.0, 18.0, 10.0, 3.5)                   // 집게
+        p.circle(28.0, 8.0, 1.8, 0)
+        // 첫 줄: 끝낸 일(체크 + 어두운 줄), 둘째·셋째 줄: 남은 일(빈 칸 + 밝은 줄)
+        p.line(14.0, 23.0, 17.0, 26.0, 2.6); p.line(17.0, 26.0, 22.5, 19.5, 2.6)
+        p.line(27.0, 23.0, 41.0, 23.0, 3.0, MID)
+        for (y in listOf(33.0, 43.0)) { p.frame(14.0, y - 3.5, 7.5, 7.5, 1.5, 1.6, 15, 2); p.line(27.0, y, 41.0, y, 3.0) }
+        return p.done()
+    }
+
+    /** 메시지: 말풍선 */
+    fun messages(): Bitmap4 {
+        val p = IconPen(SIZE, SIZE)
+        p.rrect(4.0, 7.0, 48.0, 34.0, 10.0)
+        p.poly(13.0 to 38.0, 13.0 to 51.0, 27.0 to 38.0)      // 꼬리
+        p.rrect(7.0, 10.0, 42.0, 28.0, 7.5, 2)
+        p.poly(16.0 to 37.5, 16.0 to 44.5, 23.5 to 37.5, v = 2)
+        for (x in listOf(17.0, 28.0, 39.0)) p.circle(x, 24.0, 3.3)
+        return p.done()
+    }
+
+    /** 음악: 이어진 음표 둘 */
+    fun music(): Bitmap4 {
+        val p = IconPen(SIZE, SIZE)
+        p.poly(19.0 to 11.0, 48.0 to 5.0, 48.0 to 14.0, 19.0 to 20.0)     // 가로대
+        p.line(20.5, 13.0, 20.5, 43.0, 3.2); p.line(46.5, 8.0, 46.5, 38.0, 3.2)
+        p.circle(14.0, 43.5, 7.2); p.circle(40.0, 38.5, 7.2)
+        p.circle(13.0, 42.5, 2.6, MID); p.circle(39.0, 37.5, 2.6, MID)    // 음표 머리에 빛
+        return p.done()
+    }
+
+    /** 이동: 나침반(가리키는 바늘) */
+    fun move(): Bitmap4 {
+        val p = IconPen(SIZE, SIZE)
+        p.ring(28.0, 28.0, 24.0, 3.0, 15, 2)
+        for (a in 0 until 8) {                                                // 눈금
+            val r = Math.toRadians(a * 45.0); val long = a % 2 == 0
+            p.line(28 + 20.0 * Math.cos(r), 28 + 20.0 * Math.sin(r), 28 + (if (long) 16.5 else 18.0) * Math.cos(r), 28 + (if (long) 16.5 else 18.0) * Math.sin(r), 1.6, if (long) 15 else MID)
+        }
+        // 바늘: 오른쪽 위를 가리키는 마름모(밝은 쪽 = 가는 쪽)
+        p.poly(40.0 to 16.0, 31.5 to 31.5, 24.5 to 24.5)
+        p.poly(16.0 to 40.0, 31.5 to 31.5, 24.5 to 24.5, v = DIM + 1)
+        p.circle(28.0, 28.0, 2.2, 0)
+        return p.done()
+    }
+
+    /** 타이머: 초시계 */
+    fun timer(): Bitmap4 {
+        val p = IconPen(SIZE, SIZE)
+        p.rrect(22.0, 2.0, 12.0, 5.0, 2.0); p.rect(25.5, 6.0, 5.0, 5.0)       // 꼭지
+        p.line(43.5, 13.5, 46.5, 10.5, 4.0)                                    // 옆 단추
+        p.ring(28.0, 32.0, 21.0, 3.2, 15, 2)
+        for (a in 0 until 12) {
+            val r = Math.toRadians(a * 30.0); val long = a % 3 == 0
+            p.line(28 + 15.5 * Math.cos(r), 32 + 15.5 * Math.sin(r), 28 + (if (long) 12.5 else 14.0) * Math.cos(r), 32 + (if (long) 12.5 else 14.0) * Math.sin(r), 1.5, if (long) 15 else DIM)
+        }
+        p.line(28.0, 32.0, 28.0, 20.0, 2.8); p.line(28.0, 32.0, 36.0, 37.0, 2.4, MID + 2)
+        p.circle(28.0, 32.0, 3.0)
+        return p.done()
+    }
+
+    /** 번역: 겹친 두 쪽지에 A와 가 */
+    fun translate(): Bitmap4 {
+        val p = IconPen(SIZE, SIZE)
+        p.rrect(3.0, 4.0, 31.0, 31.0, 6.0, DIM)                                // 뒤 쪽지(어두운 면)
+        p.line(11.0, 28.0, 18.5, 10.0, 2.8); p.line(18.5, 10.0, 26.0, 28.0, 2.8); p.line(14.0, 22.0, 23.0, 22.0, 2.4)   // A
+        p.rrect(20.0, 21.0, 33.0, 32.0, 6.0, 0)                                // 앞 쪽지 자리를 비우고
+        p.frame(22.0, 23.0, 31.0, 30.0, 6.0, 2.8, 15, 2)
+        p.line(28.5, 31.0, 37.5, 31.0, 2.6); p.line(37.5, 31.0, 31.0, 45.0, 2.6)                                         // ㄱ
+        p.line(44.0, 28.5, 44.0, 47.5, 2.6); p.line(44.0, 37.0, 48.5, 37.0, 2.6)                                         // ㅏ
+        return p.done()
+    }
+
+    /** 녹음: 마이크 */
+    fun record(): Bitmap4 {
+        val p = IconPen(SIZE, SIZE)
+        p.arc(28.0, 25.0, 16.0, 0.0, 180.0, 3.0)                               // 받침 고리
+        p.line(28.0, 41.0, 28.0, 49.0, 3.0); p.line(18.0, 51.0, 38.0, 51.0, 3.6)
+        p.rrect(18.0, 2.0, 20.0, 33.0, 10.0, 0)                                // 마이크 둘레를 비우고
+        p.rrect(20.0, 3.0, 16.0, 30.0, 8.0)
+        for (y in listOf(11.0, 17.0, 23.0)) p.line(24.0, y, 32.0, y, 1.8, DIM - 1)   // 망
+        return p.done()
+    }
+
+    /** 텔레프롬프터: 글줄이 올라가는 화면 */
+    fun prompter(): Bitmap4 {
+        val p = IconPen(SIZE, SIZE)
+        p.frame(4.0, 6.0, 48.0, 36.0, 6.0, 3.0, 15, 2)
+        p.line(11.0, 15.0, 37.0, 15.0, 2.6, DIM); p.line(11.0, 24.0, 45.0, 24.0, 3.2); p.line(11.0, 33.0, 41.0, 33.0, 2.6, MID)
+        p.poly(21.0 to 46.0, 35.0 to 46.0, 28.0 to 54.0)                       // 아래로 넘어감
+        return p.done()
+    }
+
+    /** 새 메시지 알림: 종 */
+    fun notice(): Bitmap4 {
+        val p = IconPen(SIZE, SIZE)
+        p.circle(28.0, 8.0, 3.5)
+        p.poly(12.0 to 40.0, 15.0 to 34.0, 15.0 to 24.0, 41.0 to 24.0, 41.0 to 34.0, 44.0 to 40.0)
+        p.circle(28.0, 24.0, 13.0); p.rrect(8.0, 39.0, 40.0, 5.0, 2.5)
+        p.circle(28.0, 47.0, 5.0); p.rect(20.0, 40.0, 16.0, 5.0)
+        p.arc(28.0, 24.0, 8.0, 200.0, 250.0, 2.0, MID)
+        return p.done()
+    }
+
+    private val cache = java.util.concurrent.ConcurrentHashMap<String, Bitmap4>()
+
+    /**
+     * 카드 이름 → 그림(모르는 이름은 빈 그림). 한 번 그린 그림은 그대로 다시 쓴다:
+     * 홈 화면은 바뀐 데가 있는지 보려고 0.5초마다 화면을 만들어 보는데, 그때마다 새로 그리지 않게 한다.
+     * 돌려준 그림은 고치지 말 것.
+     */
+    fun of(key: String, day: Int = 1): Bitmap4 = cache.getOrPut(if (key == "events") "events$day" else key) { draw(key, day) }
+
+    private fun draw(key: String, day: Int): Bitmap4 = when (key) {
+        "events" -> events(day); "todos" -> todos(); "messages" -> messages(); "music" -> music(); "move" -> move()
+        "timer" -> timer(); "translate" -> translate(); "record" -> record(); "prompter" -> prompter(); "notice" -> notice()
+        else -> Bitmap4(SIZE, SIZE)
+    }
+}

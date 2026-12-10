@@ -219,6 +219,7 @@ object EvenHub {
     }
 
     fun hex(b: ByteArray) = b.joinToString("") { "%02x".format(it) }
+    fun unhex(s: String) = ByteArray(s.length / 2) { s.substring(2 * it, 2 * it + 2).toInt(16).toByte() }
 
     /** 완성된 메시지(Reassembler 결과)를 해석. */
     fun decode(sid: Int, flag: Int, pb: ByteArray): Event {

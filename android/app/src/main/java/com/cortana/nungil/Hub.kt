@@ -16,13 +16,21 @@ object Hub {
     }
 
     private val sinks = CopyOnWriteArrayList<Sink>()
+
+    /**
+     * 폰 앱 화면(TS)이 지금 보이는지. 안 보이는 동안에는 안경 화면 미리보기·주행 상태처럼 자주 바뀌는 것을 만들지도 보내지도 않는다
+     * (주행 중에는 1초마다 그림 넷을 글자로 바꿔 웹 화면으로 넘기고 있었다). 다시 보이면 플러그인이 지금 것을 한 번 보내게 한다.
+     */
+    @Volatile var uiVisible = false
     fun addSink(s: Sink) { sinks.add(s) }
     fun removeSink(s: Sink) { sinks.remove(s) }
     fun emit(type: String, data: Map<String, Any?>) = sinks.forEach { runCatching { it.emit(type, data) } }
     fun log(line: String) {
         // Logcat에도 남긴다(태그 Nungil): 폰 화면이 꺼져 있으면 앱 화면 쪽 기록은 Logcat에 안 나온다
         runCatching { android.util.Log.i("Nungil", line) }
-        emit("log", mapOf("line" to line, "t" to System.currentTimeMillis()))
+        val t = System.currentTimeMillis()
+        LogStore.add(t, line)       // 폰에도 쌓아 둔다(화면이 꺼져 있던 동안의 일, 내보내기)
+        emit("log", mapOf("line" to line, "t" to t))
     }
 
     @Volatile var session: G2Session? = null
@@ -32,16 +40,24 @@ object Hub {
         session ?: G2Session(context.applicationContext, object : G2Session.Listener {
             override fun onStatus(status: G2Session.Status, detail: String) {
                 emit("status", mapOf("status" to status.name, "detail" to detail))
-                if (status == G2Session.Status.READY) { ScreenManager.onSessionReady(); com.cortana.nungil.audio.GlassesMic.onSessionReady() }
+                if (status == G2Session.Status.READY) {
+                    ScreenManager.onSessionReady(); com.cortana.nungil.audio.GlassesMic.onSessionReady(); com.cortana.nungil.data.Assistant.onSessionReady()
+                }
             }
 
             override fun onEvent(event: EvenHub.Event, arm: Char) {
+                // 화면 조작이 아닌 다른 서비스의 신호(상태 보고, Even AI, 화면 주인 알림)도 목록에 올린다: eventMap이 뜻을 풀어 붙인다
                 emit("glasses", eventMap(event) + ("arm" to arm.toString()))
+                // "화면 나감" = 눈길 화면을 덮었던 안경의 다른 화면(Even AI 등)이 걷혔다
+                if (event is EvenHub.Event.Sys && event.type == EvenHub.EventType.FOREGROUND_EXIT) com.cortana.nungil.data.Assistant.onUncovered()
                 InputBus.fromGlasses(event)
             }
 
-            override fun onRaw(arm: Char, sid: Int, flag: Int, pbHex: String) =
+            override fun onRaw(arm: Char, sid: Int, flag: Int, pbHex: String) {
+                // 원시 메시지 기록을 켠 동안에는 폰에 쌓는 로그에도 남긴다(내보낸 파일로 신호를 풀 수 있게)
+                LogStore.add(System.currentTimeMillis(), "raw $arm sid=0x%x flag=0x%x %s".format(sid, flag, pbHex))
                 emit("raw", mapOf("arm" to arm.toString(), "sid" to sid, "flag" to flag, "hex" to pbHex))
+            }
 
             override fun onRender(arm: Char, data: ByteArray) {
                 // 안경 마이크 LC3 묶음이 여기로 온다
@@ -55,8 +71,10 @@ object Hub {
 
             override fun onBondChanged() { session?.let { emit("pair", it.pairInfo()) } }
         }).also {
+            LogStore.init(context)
             session = it
             ScreenManager.start(context)
+            com.cortana.nungil.data.Assistant.attach(it)      // "헤이 이븐" 신호(Even AI, 화면 주인)를 듣는다
         }
     }
 
@@ -66,8 +84,13 @@ object Hub {
         is EvenHub.Event.Sys -> mapOf("kind" to "sys", "type" to e.type, "source" to e.source, "exitReason" to e.exitReason)
         is EvenHub.Event.Private -> mapOf("kind" to "private", "container" to e.container, "eventId" to e.eventId, "data" to e.data)
         is EvenHub.Event.Ack -> mapOf("kind" to "ack", "cmd" to e.cmd, "magic" to e.magic)
-        is EvenHub.Event.Unknown -> mapOf("kind" to "unknown", "sid" to e.sid, "flag" to e.flag, "hex" to e.hex)
+        // 다른 서비스의 신호: 뜻을 풀어서(service = 어느 서비스, text = 풀이). 못 푼 것(known = false)은 칸 번호=값으로 남긴다
+        is EvenHub.Event.Unknown -> signals.line(e.sid, e.flag, EvenHub.unhex(e.hex)).let { l ->
+            mapOf("kind" to "unknown", "sid" to e.sid, "flag" to e.flag, "hex" to e.hex, "service" to l.service, "text" to l.text, "known" to l.known)
+        }
     }
+    /** 상태 보고가 이어질 때 바뀐 것만 말해 주려고 지난 보고를 기억한다(세션 스레드에서만 쓴다) */
+    private val signals = com.cortana.nungil.g2.Signals.Tracker()
 }
 
 /**
@@ -77,13 +100,16 @@ object Hub {
 object InputBus {
     /** HOME = 다음 모드, MODE_PREV = 이전 모드 */
     /** CYCLE = 다음 화면, 모드의 마지막 화면이면 다음 모드 */
-    /** ZOOM = 카드 확대 / 다시 일상으로(두 번 탭) */
-    enum class Command { NEXT, PREV, SELECT, BACK, HOME, MODE_PREV, CYCLE, ZOOM, TOGGLE, NONE }
+    /** ZOOM = 카드 확대 / 다시 일상으로 */
+    /** SCREEN = 안경 화면 켜기·끄기(두 번 탭) */
+    /** ASSIST = 비서 부르기("헤이 이븐"이라고 말하는 대신 손짓으로) */
+    enum class Command { NEXT, PREV, SELECT, BACK, HOME, MODE_PREV, CYCLE, ZOOM, TOGGLE, SCREEN, ASSIST, NONE }
 
     /**
      * 안경 몸짓 → 명령. 폰 앱 설정에서 바꾼다(AppSettings.gestures).
      * 몸짓 이름: L_TAP R_TAP L_UP L_DOWN R_UP R_DOWN ANY_UP ANY_DOWN DOUBLE LONG
-     * (순정 펌웨어에서 두 번 탭은 안경 화면 켜기/끄기라 앱에서 쓰지 않는다)
+     * (두 번 탭은 화면 켜기·끄기. 앱 화면이 떠 있는 동안에는 안경이 스스로 화면을 끄고 켜지 않아서 앱이 한다.
+     *  두 번 탭 이벤트가 앱까지 오는지는 실험 탭 "안경 입력"에 "두 번 탭"이 찍히는지로 확인한다)
      * (어느 쪽 다리인지 알려 주지 않는 이벤트는 ANY_*로 처리)
      */
     val DEFAULT_GESTURES: Map<String, Command> = linkedMapOf(
@@ -96,7 +122,7 @@ object InputBus {
         "ANY_UP" to Command.PREV,
         "ANY_DOWN" to Command.NEXT,
         "ANY_TAP" to Command.NONE,
-        "DOUBLE" to Command.NONE, // 순정 펌웨어: 두 번 탭 = 안경 화면 켜기/끄기
+        "DOUBLE" to Command.SCREEN,
         "LONG" to Command.TOGGLE,
     )
     @Volatile var gestures: Map<String, Command> = DEFAULT_GESTURES
@@ -107,7 +133,7 @@ object InputBus {
     val SIMPLE_GESTURES: Map<String, Command> = linkedMapOf(
         "R_TAP" to Command.SELECT, "L_TAP" to Command.CYCLE,
         "R_UP" to Command.PREV, "R_DOWN" to Command.NEXT, "L_UP" to Command.PREV, "L_DOWN" to Command.NEXT,
-        "ANY_UP" to Command.PREV, "ANY_DOWN" to Command.NEXT, "ANY_TAP" to Command.NONE, "DOUBLE" to Command.NONE, "LONG" to Command.BACK,
+        "ANY_UP" to Command.PREV, "ANY_DOWN" to Command.NEXT, "ANY_TAP" to Command.NONE, "DOUBLE" to Command.SCREEN, "LONG" to Command.BACK,
     )
 
 

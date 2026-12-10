@@ -20,6 +20,8 @@ import com.cortana.nungil.data.Recorder
 import com.cortana.nungil.data.Todos
 import com.cortana.nungil.data.MessageStore
 import com.cortana.nungil.data.AppSettings
+import com.cortana.nungil.data.Assistant
+import com.cortana.nungil.data.CalendarWriter
 import com.cortana.nungil.hud.Tmap
 import com.cortana.nungil.data.TodoStore
 import com.cortana.nungil.screens.ScreenManager
@@ -38,6 +40,7 @@ import java.time.LocalDate
         Permission(alias = "notifications", strings = [Manifest.permission.POST_NOTIFICATIONS]),
         Permission(alias = "microphone", strings = [Manifest.permission.RECORD_AUDIO]),
         Permission(alias = "calendar", strings = [Manifest.permission.READ_CALENDAR]),
+        Permission(alias = "calendarWrite", strings = [Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR]),
         Permission(alias = "activity", strings = [Manifest.permission.ACTIVITY_RECOGNITION]),
     ],
 )
@@ -53,9 +56,12 @@ class NungilPlugin : Plugin() {
     private var authLauncher: androidx.activity.result.ActivityResultLauncher<androidx.activity.result.IntentSenderRequest>? = null
 
     override fun load() {
+        LogStore.init(context)
         Hub.addSink(sink)
+        Hub.uiVisible = true
         ChatGpt.init(context); GoogleTasks.init(context); Recorder.init(context); NoteStore.init(context)
         com.cortana.nungil.audio.SherpaModels.init(context)
+        com.cortana.nungil.data.LlmModels.init(context)
         authLauncher = runCatching {
             activity.registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.StartIntentSenderForResult()) { res ->
                 val r = runCatching {
@@ -67,19 +73,36 @@ class NungilPlugin : Plugin() {
     }
 
     override fun handleOnDestroy() {
+        Hub.uiVisible = false
         Hub.removeSink(sink)
+    }
+
+    // 폰 앱 화면이 보이는 동안에만 안경 화면 미리보기·주행 상태를 받는다.
+    // 안 보일 때(화면 꺼짐·다른 앱)는 만들지도 보내지도 않고, 다시 보이면 지금 것을 한 번 받는다.
+    override fun handleOnStart() {
+        Hub.uiVisible = true
+        ScreenManager.resendPreview()
+        DriveSource.resend()
+    }
+
+    override fun handleOnStop() {
+        Hub.uiVisible = false
     }
 
     // ───────── 안경 ─────────
 
     @PluginMethod
     fun connect(call: PluginCall) {
+        AppSettings.init(context)
+        AppSettings.wantConnected = true      // 다음에 앱을 열면(설정에 따라 폰을 켜면) 스스로 연결한다
         GlassesService.start(context)
         call.resolve()
     }
 
     @PluginMethod
     fun disconnect(call: PluginCall) {
+        AppSettings.init(context)
+        AppSettings.wantConnected = false     // 직접 끊었으면 스스로 다시 연결하지 않는다
         Hub.session?.disconnect()
         GlassesService.stop(context)
         call.resolve()
@@ -212,7 +235,8 @@ class NungilPlugin : Plugin() {
     @PluginMethod
     fun settingsGet(call: PluginCall) {
         AppSettings.init(context)
-        call.resolve(toJs(AppSettings.toMap()))
+        val services = com.cortana.nungil.audio.SpeechStream.installedServices(context)
+        call.resolve(toJs(AppSettings.toMap() + ("sttServices" to services)))
     }
 
     @PluginMethod
@@ -224,13 +248,14 @@ class NungilPlugin : Plugin() {
         call.getBoolean("hour24", null)?.let { AppSettings.hour24 = it; ScreenManager.invalidateFromUi() }
         call.getString("mutedApps")?.let { AppSettings.mutedApps = it.split(',').filter { s -> s.isNotBlank() }.toSet(); ScreenManager.invalidateFromUi() }
         call.getString("sttEngine")?.let { AppSettings.sttEngine = it; TranslateSession.languagesChanged() }
+        call.getString("sherpaModel")?.let { AppSettings.sherpaModel = it; TranslateSession.languagesChanged() }
         call.getBoolean("sttFix", null)?.let { AppSettings.sttFix = it }
         call.getString("micRecord")?.let { AppSettings.micRecord = it }
         call.getString("micTranslate")?.let { AppSettings.micTranslate = it; TranslateSession.languagesChanged() }
         call.getString("recMethod")?.let { AppSettings.recMethod = it; ScreenManager.invalidateFromUi() }
         call.getString("recLang")?.let { AppSettings.recLang = it }
         call.getString("openAiKey")?.let { AppSettings.openAiKey = it }
-        call.getString("openAiModel")?.let { AppSettings.openAiModel = it }
+        call.getString("openAiModel")?.let { AppSettings.openAiModel = it; ChatGpt.init(context); ChatGpt.model = it }
         call.getInt("quietStart")?.let { AppSettings.quietStart = it }
         call.getInt("quietEnd")?.let { AppSettings.quietEnd = it }
         call.getBoolean("ignoreGlassesMediaKeys", null)?.let { AppSettings.ignoreGlassesMediaKeys = it }
@@ -239,12 +264,61 @@ class NungilPlugin : Plugin() {
         call.getInt("screenOffSec")?.let { AppSettings.screenOffSec = it; ScreenManager.wake() }
         call.getBoolean("keepOnDriving", null)?.let { AppSettings.keepOnDriving = it }
         call.getBoolean("wakeOnMessage", null)?.let { AppSettings.wakeOnMessage = it }
+        call.getBoolean("followTmap", null)?.let { AppSettings.followTmap = it }
+        call.getBoolean("heyEven", null)?.let { AppSettings.heyEven = it }
+        call.getBoolean("autoConnect", null)?.let { AppSettings.autoConnect = it }
+        call.getBoolean("connectOnBoot", null)?.let { AppSettings.connectOnBoot = it }
+        call.getInt("eventRemindMin")?.let { AppSettings.eventRemindMin = it }
+        call.getBoolean("batteryAlert", null)?.let { AppSettings.batteryAlert = it }
+        call.getBoolean("heyEvenStock", null)?.let { AppSettings.heyEvenStock = it }
+        call.getString("assistEngine")?.let { AppSettings.assistEngine = it; com.cortana.nungil.data.LlmModels.emit() }
+        call.getString("eventCalendar")?.let { AppSettings.eventCalendar = it.toLongOrNull() ?: 0L }
         val g = call.getString("gesture"); val c = call.getString("command")
         if (g != null && c != null) AppSettings.setGesture(g, c)
         if (call.getBoolean("resetGestures", false) == true) AppSettings.resetGestures()
         if (call.getBoolean("simpleGestures", false) == true) AppSettings.simpleGestures()
         call.getBoolean("captureOff", null)?.let { AppSettings.captureOff = it; ScreenManager.invalidateFromUi() }
         call.resolve(toJs(AppSettings.toMap()))
+    }
+
+    /** 설정 백업 내보내기: action = share(파일로 공유) / 없으면 JSON 글로 돌려준다 */
+    @PluginMethod
+    fun settingsExport(call: PluginCall) {
+        AppSettings.init(context)
+        val includeKeys = call.getBoolean("includeKeys", false) ?: false   // 키는 켰을 때만 넣는다
+        val json = AppSettings.exportBackup(includeKeys)
+        if (call.getString("action") == "share") {
+            val name = "nungil-settings-" + java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmm")) + ".json"
+            context.cacheDir.listFiles()?.filter { it.name.startsWith("nungil-settings-") }?.forEach { it.delete() }
+            val f = java.io.File(context.cacheDir, name)
+            f.writeText(json)
+            val uri = androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".fileprovider", f)
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "application/json"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_SUBJECT, name)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            activity.startActivity(Intent.createChooser(send, name))
+            call.resolve(JSObject().put("name", name))
+            return
+        }
+        call.resolve(JSObject().put("json", json))
+    }
+
+    /** 설정 백업 복원: json 글을 검증해 저장하고 안경 화면에 바로 반영한다 */
+    @PluginMethod
+    fun settingsImport(call: PluginCall) {
+        AppSettings.init(context)
+        val json = call.getString("json") ?: return call.reject("백업 내용이 비었어요")
+        try {
+            val count = AppSettings.importBackup(json)
+            TranslateSession.languagesChanged()
+            ScreenManager.invalidateFromUi()
+            call.resolve(toJs(mapOf("count" to count, "settings" to AppSettings.toMap())))
+        } catch (e: Exception) {
+            call.reject(e.message ?: "설정을 복원하지 못했어요")
+        }
     }
 
     // ───────── 운전 길안내 ─────────
@@ -263,17 +337,117 @@ class NungilPlugin : Plugin() {
     @PluginMethod
     fun navGo(call: PluginCall) {
         DriveSource.init(context)
+        com.cortana.nungil.data.ActivityTracker.init(context)
         val lat = call.getDouble("lat"); val lon = call.getDouble("lon")
         if (lat == null || lon == null) { call.reject("좌표가 없어요"); return }
         if (Hub.session != null) GlassesService.start(context)
-        DriveSource.navigate(Tmap.Poi(call.getString("name") ?: "목적지", call.getString("address") ?: "", lat, lon))
-        ScreenManager.setModeKey("drive")
+        val mode = DriveSource.TravelMode.fromKey(call.getString("mode"))
+        val poi = Tmap.Poi(call.getString("name") ?: "목적지", call.getString("address") ?: "", lat, lon)
+        if (mode == DriveSource.TravelMode.WALK && com.cortana.nungil.data.ActivityTracker.kind != com.cortana.nungil.data.ActivityTracker.Kind.WALK) {
+            com.cortana.nungil.data.ActivityTracker.start(com.cortana.nungil.data.ActivityTracker.Kind.WALK)
+        } else if (mode == DriveSource.TravelMode.BIKE && com.cortana.nungil.data.ActivityTracker.kind != com.cortana.nungil.data.ActivityTracker.Kind.BIKE) {
+            com.cortana.nungil.data.ActivityTracker.start(com.cortana.nungil.data.ActivityTracker.Kind.BIKE)
+        }
+        DriveSource.navigate(poi, mode = mode)
+        ScreenManager.setModeKey(if (mode == DriveSource.TravelMode.CAR) "drive" else "activity")
         call.resolve()
     }
 
     @PluginMethod
     fun navCancel(call: PluginCall) {
         DriveSource.cancel()
+        call.resolve()
+    }
+
+    // ───────── 앱 로그 ─────────
+
+    /** 폰에 쌓아 둔 최근 로그(폰 앱 화면이 닫혀 있던 동안의 것도 들어 있다). n = 줄 수 */
+    @PluginMethod
+    fun logRecent(call: PluginCall) {
+        LogStore.init(context)
+        val n = call.getInt("n") ?: 300
+        call.resolve(toJs(mapOf("lines" to LogStore.recent(n).map { mapOf("t" to it.first, "line" to it.second) })))
+    }
+
+    /** action = share(파일로 만들어 다른 앱으로 보내기) / clear(지우기) / 없으면 글로 돌려준다(복사용, 끝에서 20만 자까지) */
+    @PluginMethod
+    fun logExport(call: PluginCall) {
+        LogStore.init(context)
+        val version = runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "?"
+        val header = "눈길 로그 · ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} · Android ${android.os.Build.VERSION.RELEASE} · 앱 $version"
+        when (call.getString("action")) {
+            "clear" -> { LogStore.clear(); call.resolve() }
+            "share" -> {
+                val name = "nungil-log-" + java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmm")) + ".txt"
+                context.cacheDir.listFiles()?.filter { it.name.startsWith("nungil-log-") }?.forEach { it.delete() }
+                val f = java.io.File(context.cacheDir, name)
+                f.writeText(LogStore.export(header))
+                val uri = androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".fileprovider", f)
+                val send = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    putExtra(Intent.EXTRA_SUBJECT, name)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                activity.startActivity(Intent.createChooser(send, name))
+                call.resolve()
+            }
+            else -> call.resolve(JSObject().put("text", LogStore.export(header).takeLast(200_000)))
+        }
+    }
+
+    // ───────── "헤이 이븐" 비서 ─────────
+
+    /** action = listen(듣기 시작) / ask(text를 말 대신 글로 시키기) / cancel. 없으면 지금 상태만 돌려준다 */
+    @PluginMethod
+    fun assistant(call: PluginCall) {
+        AppSettings.init(context); DriveSource.init(context); ChatGpt.init(context)
+        Hub.session(context)      // 안경을 한 번도 연결하지 않았어도 화면 엔진과 비서가 준비되게
+        when (call.getString("action")) {
+            "listen" -> Assistant.start("폰 앱")
+            "ask" -> Assistant.askText(call.getString("text") ?: "")
+            "cancel" -> Assistant.cancel()
+        }
+        call.resolve(toJs(Assistant.toMap()))
+    }
+
+    /** 말로 추가한 일정을 넣을 수 있는 캘린더들(캘린더 권한이 있어야 보인다). allowed = 쓰기 권한까지 있는지 */
+    @PluginMethod
+    fun calendars(call: PluginCall) {
+        AppSettings.init(context)
+        call.resolve(toJs(mapOf(
+            "allowed" to CalendarWriter.allowed(context), "selected" to AppSettings.eventCalendar.toString(),
+            "items" to CalendarWriter.calendars(context).map { mapOf("id" to it.id.toString(), "name" to it.name, "account" to it.account) },
+        )))
+    }
+
+    /** TMAP 앱 목적지의 장소를 후보에서 골랐다: 기억해 두고 그곳으로 안내한다 */
+    @PluginMethod
+    fun navTmapPick(call: PluginCall) {
+        DriveSource.init(context)
+        val lat = call.getDouble("lat"); val lon = call.getDouble("lon")
+        if (lat == null || lon == null) { call.reject("좌표가 없어요"); return }
+        if (Hub.session != null) GlassesService.start(context)
+        DriveSource.pickTmapPlace(Tmap.Poi(call.getString("name") ?: "목적지", call.getString("address") ?: "", lat, lon))
+        ScreenManager.setModeKey("drive")
+        call.resolve()
+    }
+
+    /** "다른 곳이에요": 기억해 둔 곳을 지우고 후보를 다시 보여 준다 */
+    @PluginMethod
+    fun navTmapRechoose(call: PluginCall) {
+        DriveSource.init(context)
+        DriveSource.rechooseTmapPlace()
+        call.resolve()
+    }
+
+    /** 끝냈던 TMAP 따라가기를 다시 시작한다 */
+    @PluginMethod
+    fun navTmapFollow(call: PluginCall) {
+        DriveSource.init(context)
+        if (Hub.session != null) GlassesService.start(context)
+        DriveSource.retryTmapFollow()
+        ScreenManager.setModeKey("drive")
         call.resolve()
     }
 
@@ -339,11 +513,29 @@ class NungilPlugin : Plugin() {
     @PluginMethod
     fun asrModels(call: PluginCall) {
         val M = com.cortana.nungil.audio.SherpaModels
-        M.init(context)
+        AppSettings.init(context); M.init(context)
         when (call.getString("action") ?: "get") {
             "download" -> call.getString("id")?.let { M.download(it) }
             "cancel" -> M.cancelDownload()
             "delete" -> call.getString("id")?.let { M.delete(it) }
+            "select" -> call.getString("id")?.let { M.select(it); TranslateSession.languagesChanged() }
+        }
+        call.resolve(toJs(M.status()))
+    }
+
+    // ───────── 폰 안 LLM(헤이 이븐이 말을 푸는 모델) ─────────
+
+    /** action = get / download / cancel / delete / select(id) / unload. 늘 지금 상태를 돌려준다 */
+    @PluginMethod
+    fun llm(call: PluginCall) {
+        val M = com.cortana.nungil.data.LlmModels
+        AppSettings.init(context); M.init(context)
+        when (call.getString("action") ?: "get") {
+            "download" -> call.getString("id")?.let { M.download(it) }
+            "cancel" -> M.cancelDownload()
+            "delete" -> call.getString("id")?.let { M.delete(it) }
+            "select" -> call.getString("id")?.let { M.select(it) }
+            "unload" -> com.cortana.nungil.data.PhoneLlm.unload()
         }
         call.resolve(toJs(M.status()))
     }
@@ -355,8 +547,16 @@ class NungilPlugin : Plugin() {
         Hub.session(context); com.cortana.nungil.data.ActivityTracker.init(context)
         val A = com.cortana.nungil.data.ActivityTracker
         when (call.getString("action") ?: "get") {
-            "walk" -> A.start(com.cortana.nungil.data.ActivityTracker.Kind.WALK)
-            "bike" -> A.start(com.cortana.nungil.data.ActivityTracker.Kind.BIKE)
+            "walk" -> {
+                if (Hub.session != null) GlassesService.start(context)
+                A.start(com.cortana.nungil.data.ActivityTracker.Kind.WALK)
+                if (call.getBoolean("show", false) == true) ScreenManager.setModeKey("activity")
+            }
+            "bike" -> {
+                if (Hub.session != null) GlassesService.start(context)
+                A.start(com.cortana.nungil.data.ActivityTracker.Kind.BIKE)
+                if (call.getBoolean("show", false) == true) ScreenManager.setModeKey("activity")
+            }
             "stop" -> A.stop()
             "steps" -> A.startSteps() // 권한을 받은 뒤
         }
@@ -367,7 +567,7 @@ class NungilPlugin : Plugin() {
     fun env(call: PluginCall) {
         Hub.session(context)
         com.cortana.nungil.data.Env.refresh()
-        call.resolve(toJs(mapOf("line" to com.cortana.nungil.data.Env.line())))
+        call.resolve(toJs(com.cortana.nungil.data.Env.toMap()))
     }
 
     // ───────── 음악 ─────────
@@ -459,13 +659,17 @@ class NungilPlugin : Plugin() {
 
     @PluginMethod
     fun chatgpt(call: PluginCall) {
-        ChatGpt.init(context)
+        AppSettings.init(context); ChatGpt.init(context)
         when (call.getString("action") ?: "get") {
             "signIn" -> { ChatGpt.signIn(activity) { err -> if (err == null) call.resolve(toJs(ChatGpt.status())) else call.reject(err) }; return }
             "signOut" -> { ChatGpt.signOut { warn -> call.resolve(toJs(ChatGpt.status() + ("warning" to warn))) }; return }
-            "models" -> { Thread { val r = runCatching { ChatGpt.refreshModels() }; activity.runOnUiThread { if (r.isSuccess) call.resolve(toJs(ChatGpt.status())) else call.reject(r.exceptionOrNull()?.message) } }.start(); return }
-            "model" -> call.getString("model")?.let { ChatGpt.model = it }
-            "test" -> { ChatGpt.ask("Reply with one short Korean sentence.", "안녕?") { out, err -> if (out != null) call.resolve(toJs(mapOf("text" to out))) else call.reject(err ?: "실패") }; return }
+            "models" -> { ChatGpt.refreshModelsAsync { err -> if (err == null) call.resolve(toJs(ChatGpt.status())) else call.reject(err) }; return }
+            "model" -> {
+                val m = call.getString("model")?.trim().orEmpty()
+                if (m.isEmpty()) { call.reject("모델 이름이 비었어요"); return }
+                ChatGpt.model = m
+            }
+            "test" -> { ChatGpt.ask("Reply with one short Korean sentence.", "안녕?") { out, err -> if (out != null) call.resolve(toJs(ChatGpt.status() + ("text" to out))) else call.reject(err ?: "실패") }; return }
         }
         call.resolve(toJs(ChatGpt.status()))
     }

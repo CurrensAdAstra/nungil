@@ -10,8 +10,52 @@ data class CalEvent(val title: String, val start: LocalDateTime, val allDay: Boo
 data class Msg(val key: String, val app: String, val sender: String, val text: String, val time: LocalDateTime)
 data class NowPlaying(val title: String, val artist: String, val durationMs: Long, val positionMs: Long, val playing: Boolean, val app: String)
 
+/**
+ * 배터리가 문턱(20%, 10%) 아래로 내려갈 때 한 번씩만 알린다.
+ * 충전을 시작하면 처음부터, 충전 없이도 알린 문턱보다 5% 넘게 올라오면(다시 읽은 값이 달라졌을 때) 그 아래 문턱부터 다시 알릴 수 있다.
+ */
+class BatteryWatch(private val thresholds: List<Int> = listOf(20, 10)) {
+    /** 이미 알린 가장 낮은 문턱 */
+    private var warned: Int? = null
+
+    /** 알려야 하면 그 문턱(20 또는 10), 아니면 null */
+    fun check(level: Int?, charging: Boolean): Int? {
+        if (level == null) return null
+        if (charging) { warned = null; return null }
+        warned?.let { w -> if (level > w + 5) warned = thresholds.filter { it >= level }.minOrNull() }
+        val hit = thresholds.sorted().firstOrNull { level <= it } ?: return null
+        if (warned?.let { hit >= it } == true) return null
+        warned = hit
+        return hit
+    }
+}
+
 object Format {
     private val WEEK = arrayOf("월", "화", "수", "목", "금", "토", "일") // DayOfWeek 1..7
+
+    /** 곧 시작하는 일정: 지금부터 leadMin분 안에 시작하는 것(종일 일정과 이미 시작한 것은 빼고) */
+    fun dueSoon(events: List<CalEvent>, now: LocalDateTime, leadMin: Int): List<CalEvent> =
+        if (leadMin <= 0) emptyList()
+        else events.filter { !it.allDay && it.start.isAfter(now) && !it.start.isAfter(now.plusMinutes(leadMin.toLong())) }.sortedBy { it.start }
+
+    /** 같은 일정을 두 번 알리지 않으려고 쓰는 이름표 */
+    fun remindKey(e: CalEvent) = "${e.title}|${e.start}"
+
+    /** "10분 뒤"(분은 올림). 1분도 안 남았으면 "곧" */
+    fun inMinutes(t: LocalDateTime, now: LocalDateTime): String {
+        val m = (java.time.Duration.between(now, t).seconds + 59) / 60
+        return if (m <= 0) "곧" else "${m}분 뒤"
+    }
+
+    /** 폰 알림창의 연결 알림 한 줄. status = G2Session.Status 이름 */
+    fun connectionText(status: String, glassesBattery: Int?): String = when (status) {
+        "READY" -> "G2 안경 연결됨" + (glassesBattery?.let { " · 안경 배터리 $it%" } ?: "")
+        "SCANNING" -> "G2 안경을 찾는 중"
+        "CONNECTING", "PRELUDE" -> "G2 안경에 연결하는 중"
+        "DISCONNECTED" -> "안경과 연결이 끊겼습니다 · 다시 찾는 중"
+        "FAILED" -> "안경에 연결하지 못했습니다"
+        else -> "G2 안경 연결 준비 중"
+    }
 
     fun dow(d: LocalDate) = WEEK[d.dayOfWeek.value - 1]
 
