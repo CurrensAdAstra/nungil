@@ -463,8 +463,9 @@ class SherpaListener(
 
     /** 모델 출력 정리: 특수 태그 제거, 영어 Zipformer 대문자 보정 */
     private fun tidy(s: String, loc: String): String {
-        val t = s.replace(Regex("<\\|[^|]+\\|>"), "").trim()
-        // 잡음·짧은 소리를 "."·"う。"처럼 받아쓴 것은 버린다(말이 아니다)
+        // 한국어로 들을 때 짧은 "응"을 "う。"·"嗯"처럼 받아쓴 것은 "응"으로 되돌린다
+        val t = com.cortana.nungil.hud.Voice.koFix(s.replace(Regex("<\\|[^|]+\\|>"), "").trim(), loc)
+        // 잡음을 "."처럼 받아쓴 것은 버린다(말이 아니다)
         if (!com.cortana.nungil.hud.Voice.hasWords(t, loc)) return ""
         if (model.kind == SherpaModels.Kind.ZIPFORMER && loc.startsWith("en", ignoreCase = true)) {
             val low = t.lowercase().replace(Regex("\\bi\\b"), "I")

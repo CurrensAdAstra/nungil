@@ -137,6 +137,10 @@ c ::= [^"\\\x00-\x1F]
     private val TODO_HINT = Regex("할일|할것|해야|추가|넣|적어|기록|메모|사야|살것|사기|투두|리마인드|잊지|챙기")
     private val NAV_HINT = Regex("안내|길|가자|가는|가줘|갈래|가야|가고|데려|이동|목적지|내비|네비|어떻게가")
     private val REPLY_HINT = Regex("답장|답해|회신|보내|전해|라고|다고|한다고|간다고|문자|카톡|메시지")
+    private val WEATHER_HINT = Regex("날씨|기온|몇도|온도|더워|더운|덥|추워|추운|춥|쌀쌀|비|눈|우산|강수|바람|미세먼지|황사|맑|흐리|흐림|구름|하늘|예보|기상|습도|체감")
+    private val SCHEDULE_HINT = Regex("일정|스케줄|약속|회의|미팅|캘린더|계획|예정|모임|수업|면접|진료|바빠|바쁘|뭐해|뭐하|뭐있|무슨일")
+    private val TODOS_HINT = Regex("할일|할것|할거|해야|투두|목록|리스트|챙길|챙겨")
+    private val TIME_HINT = Regex("몇시|시간|시각|며칠|몇일|요일|날짜|몇월|몇년|오늘이")
 
     private fun compact(s: String) = s.replace(Regex("\\s+"), "")
 
@@ -144,13 +148,16 @@ c ::= [^"\\\x00-\x1F]
     private fun tidyTitle(t: String) = t.trim().trim('"', '\'', '.', ',').removeSuffix(" 일정").removeSuffix(" 할 일").trim()
 
     @Suppress("UNCHECKED_CAST")
-    fun parse(json: String, q: String, now: LocalDateTime): Intent {
+    /** previous = 바로 앞에 한 말("내일 비 와?" 다음의 "그럼 모레는?"을 날씨로 받아 주려고) */
+    fun parse(json: String, q: String, now: LocalDateTime, previous: String? = null): Intent {
         val a = json.indexOf('{'); val b = json.lastIndexOf('}')
         val obj = if (a >= 0 && b > a) runCatching { Json.parse(json.substring(a, b + 1)) as? Map<String, Any?> }.getOrNull() else null
         obj ?: return Intent.Ask
         fun s(k: String) = (obj[k] as? String)?.trim() ?: ""
         val cq = compact(q)
         val today = now.toLocalDate()
+        // 폰 정보 답의 낱말이 이 말에 있거나, 앞의 말에 있고 이 말은 날만 바꿔 묻는다("그럼 모레는?")
+        fun hinted(re: Regex) = re.containsMatchIn(cq) || (previous != null && re.containsMatchIn(compact(previous)) && KoTime.span(q, today) != null)
         return when (s("do")) {
             "event" -> {
                 if (!EVENT_HINT.containsMatchIn(cq) && KoTime.resolve(q, now) == null) return Intent.Ask
@@ -196,13 +203,16 @@ c ::= [^"\\\x00-\x1F]
                 if (text.isBlank()) Intent.Act(Voice.Action.Answer("보낼 말을 알아듣지 못했어요. 다시 말해 주세요."))
                 else Intent.Act(Voice.Action.Reply(s("to"), text))
             }
-            "weather" -> Intent.Local(LocalAnswer.Ask.Weather((KoTime.span(s("when"), today) ?: KoTime.span(q, today))?.from ?: today))
+            // 폰 정보로 답하는 것도 말에 그럴 만한 낱말이 있을 때만(작은 모델이 "24 더하기 36은?"을 날씨로 고른 적이 있다)
+            "weather" -> if (!hinted(WEATHER_HINT)) Intent.Ask
+                else Intent.Local(LocalAnswer.Ask.Weather((KoTime.span(s("when"), today) ?: KoTime.span(q, today))?.from ?: today))
             "schedule" -> {
+                if (!hinted(SCHEDULE_HINT) && KoTime.span(q, today) == null) return Intent.Ask
                 val sp = KoTime.span(s("when"), today) ?: KoTime.span(q, today) ?: KoTime.Span(today, today)
                 Intent.Local(LocalAnswer.Ask.Schedule(sp.from, sp.to))
             }
-            "todos" -> Intent.Local(LocalAnswer.Ask.Todos)
-            "time" -> Intent.Local(LocalAnswer.Ask.Time)
+            "todos" -> if (hinted(TODOS_HINT)) Intent.Local(LocalAnswer.Ask.Todos) else Intent.Ask
+            "time" -> if (hinted(TIME_HINT)) Intent.Local(LocalAnswer.Ask.Time) else Intent.Ask
             else -> Intent.Ask
         }
     }

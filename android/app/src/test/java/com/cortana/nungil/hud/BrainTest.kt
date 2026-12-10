@@ -168,6 +168,42 @@ class BrainTest {
         assertEquals(Brain.Intent.Ask, Brain.parse("""{"do":"todo","title":"세종대왕","when":""}""", "세종대왕은 어떤 사람이야", now))
         assertEquals(Brain.Intent.Ask, Brain.parse("""{"do":"event","title":"세종대왕","when":"","end":"","place":""}""", "세종대왕은 어떤 사람이야", now))
         assertEquals(Brain.Intent.Ask, Brain.parse("이상한 글", "아무 말", now))
+        // 작은 모델이 셈 같은 엉뚱한 말을 날씨·일정·할 일·시각으로 골라도 그냥 질문으로
+        assertEquals(Brain.Intent.Ask, Brain.parse("""{"do":"weather"}""", "24 더하기 36분?", now))
+        assertEquals(Brain.Intent.Ask, Brain.parse("""{"do":"schedule"}""", "24 더하기 36분?", now))
+        assertEquals(Brain.Intent.Ask, Brain.parse("""{"do":"todos"}""", "블루투스가 뭐야", now))
+        assertEquals(Brain.Intent.Ask, Brain.parse("""{"do":"time"}""", "세종대왕은 어떤 사람이야", now))
+        // 앞의 말이 날씨였고 날만 바꿔 물으면 날씨로 받는다. 날을 말하지 않은 다른 질문은 아니다
+        assertEquals(Brain.Intent.Local(LocalAnswer.Ask.Weather(d(12, 12))), Brain.parse("""{"do":"weather","when":"모레"}""", "그럼 모레는?", now, "내일 비 와?"))
+        assertEquals(Brain.Intent.Ask, Brain.parse("""{"do":"weather"}""", "세종대왕은 어디서 태어났어", now, "오늘 날씨 어때"))
+    }
+
+    @Test fun calculatesSpokenArithmetic() {
+        fun ro(s: String) = LocalAnswer.route(s, now)
+        assertEquals(LocalAnswer.Ask.Calc("24 + 36 = 60"), ro("24 더하기 36분?"))      // 음성인식이 "36은"을 "36분"으로 받아씀
+        assertEquals(LocalAnswer.Ask.Calc("2 + 3 × 4 = 14"), ro("2 더하기 3 곱하기 4는?"))
+        assertEquals(LocalAnswer.Ask.Calc("10 ÷ 4 = 2.5"), ro("10 나누기 4"))
+        assertEquals(LocalAnswer.Ask.Calc("100 ÷ 3 = 33.333333"), ro("100 나누기 3은 얼마야"))
+        assertEquals(LocalAnswer.Ask.Calc("1,200 + 300 = 1,500"), ro("1,200 더하기 300은 얼마야"))
+        assertEquals(LocalAnswer.Ask.Calc("100 - 150 = -50"), ro("계산해 줘 100 빼기 150"))
+        assertEquals(LocalAnswer.Ask.Calc("0으로는 나눌 수 없어요."), ro("5 나누기 0"))
+        // 셈만 있는 말이 아니면 셈하지 않는다
+        assertEquals(null, ro("24 더하기 36분 후에 알람 맞춰 줘"))
+        assertEquals(null, ro("2 더하기 2는 5야?"))
+        assertEquals(null, ro("3 더하기 귀요미"))
+        assertEquals(null, ro("010 더하기 1234"))
+        // 안경 글꼴로 그대로 그려진다
+        val a = (ro("2 더하기 3 곱하기 4 나누기 2") as LocalAnswer.Ask.Calc).text
+        assertEquals("2 + 3 × 4 ÷ 2 = 8", a)
+        assertEquals(a, G2Font.sanitize(a))
+    }
+
+    @Test fun listeningScreenShowsNoPrompt() {
+        // 부르면 "응" 같은 말 없이 제목 줄에 "듣는 중"만. 들은 말은 본문 첫 줄부터
+        val s = Voice.screen(Voice.View(Voice.Phase.LISTENING, "", "", ""), 8, 500)
+        assertEquals("듣는 중", s.pos); assertTrue(s.lines.isEmpty())
+        assertEquals(listOf("내일 날씨"), Voice.screen(Voice.View(Voice.Phase.LISTENING, "", "내일 날씨", ""), 8, 500).lines)
+        assertEquals("홍길동에게 보낼 말을 하세요", Voice.screen(Voice.View(Voice.Phase.LISTENING, "홍길동에게 보낼 말을 하세요", "", ""), 8, 500).lines.first())
     }
 
     @Test fun fewShotExamplesInThePromptParse() {
@@ -198,6 +234,14 @@ class BrainTest {
         // 한국어로 듣는데 일본어·중국어 글자뿐이면(다국어 모델이 "응"을 "う。"로 받아씀) 말이 아니다
         assertTrue(!Voice.hasWords("う。", "ko-KR") && !Voice.hasWords("嗯", "ko-KR") && Voice.hasWords("う。", "ja-JP"))
         assertTrue(Voice.hasWords("응", "ko-KR") && Voice.hasWords("OK", "ko-KR") && Voice.hasWords("ㅇㅇ", "ko-KR") && Voice.hasWords("3시", "ko-KR"))
+        // 한국어로 들을 때 "응"을 일본어·중국어 글자로 받아쓴 것은 "응"으로 되돌린다(새로 부른 뒤면 군말)
+        assertEquals("응.", Voice.koFix("う。", "ko-KR"))
+        assertEquals("응", Voice.koFix("嗯", "ko-KR"))
+        assertEquals("응. 내일 날씨", Voice.koFix("うん。 내일 날씨", "ko-KR"))
+        assertEquals("う。", Voice.koFix("う。", "ja-JP"))
+        assertTrue(Voice.isFiller(Voice.koFix("う。", "ko-KR")) && Voice.isFiller(Voice.koFix("うん", "ko-KR")) && Voice.isFiller("うん。"))
+        assertEquals("내일 날씨", Voice.stripFiller(Voice.koFix("うん。 내일 날씨", "ko-KR")))
+        assertEquals("내일 날씨", Voice.stripWake("Hey, Even. 내일 날씨"))
         // 군말처럼 보여도 뜻이 있는 말은 그대로
         assertEquals("네 시에 회의 잡아 줘", Voice.stripFiller("네 시에 회의 잡아 줘"))
         assertEquals("네이버 열어 줘", Voice.stripFiller("네이버 열어 줘"))

@@ -247,8 +247,8 @@ object Assistant {
         }
     }
 
-    /** 듣는 동안 띄우는 말: 부르면 "응"(그 말에는 대답하지 않아도 된다), 답장이면 누구에게 보낼 말인지 */
-    private val prompt get() = replyTo?.let { "${it.sender}에게 보낼 말을 하세요" } ?: "응"
+    /** 듣는 동안 띄우는 말: 부르면 아무것도 띄우지 않는다(제목 줄의 "듣는 중"이면 된다), 답장이면 누구에게 보낼 말인지 */
+    private val prompt get() = replyTo?.let { "${it.sender}에게 보낼 말을 하세요" } ?: ""
 
     /** 답 화면에서 "다시 말하기"로 이어 듣는 중 */
     private var followUp = false
@@ -264,8 +264,10 @@ object Assistant {
      * 이어지는 대화와 답장에서는 "응"도 할 말이다
      */
     private fun clean(t: String): String {
-        val x = Voice.stripWake(t).let { if (replyTo == null && !inConversation()) Voice.stripFiller(it) else it }
-        return if (Voice.hasWords(x, AppSettings.recLang)) x else ""      // "."·"う。"처럼 받아쓴 잡음이면 들은 말이 없는 것
+        val lang = AppSettings.recLang
+        // 한국어로 들을 때 "う。"·"嗯"은 "응"으로 되돌린 다음에 군말을 뗀다
+        val x = Voice.stripWake(Voice.koFix(t, lang)).let { if (replyTo == null && !inConversation()) Voice.stripFiller(it) else it }
+        return if (Voice.hasWords(x, lang)) x else ""      // "."처럼 받아쓴 잡음이면 들은 말이 없는 것
     }
 
     /** 새로 불렀는데 "헤이 이븐"·"응"만 들렸다: 묻지 않고 계속 듣는다. 말할 시간을 처음부터 다시 준다 */
@@ -293,7 +295,7 @@ object Assistant {
         stream = SpeechStream(c, usingGlasses, { AppSettings.recLang },
             onPartial = { t -> main.post { if (my == gen && state == State.LISTENING) clean(t).let { x -> if (x != heard) { heard = x; changed(false) } } } },
             // 들은 말이 없으면(부르는 말·군말뿐이면 말할 시간을 다시 준다. 잡음을 받아쓴 "."은 없던 일로)
-            onFinal = { t -> main.post { if (my == gen && state == State.LISTENING) clean(t).let { x -> if (x.isNotBlank()) heardAll(x) else if (Voice.hasWords(t, AppSettings.recLang)) onlyFiller(t) } } },
+            onFinal = { t -> main.post { if (my == gen && state == State.LISTENING) clean(t).let { x -> if (x.isNotBlank()) heardAll(x) else if (Voice.hasWords(Voice.koFix(t, AppSettings.recLang), AppSettings.recLang)) onlyFiller(t) } } },
             onStatus = { s -> main.post { if (my == gen && state == State.LISTENING) onSpeechStatus(s) } },
         ).also { it.start() }
         main.postDelayed(micCheck, MIC_CHECK_MS); main.postDelayed(silence, SILENCE_MS); main.postDelayed(tooLong, MAX_LISTEN_MS)
@@ -434,7 +436,8 @@ object Assistant {
         status = "폰 안 LLM이 생각하는 중…"; changed(false)
         main.removeCallbacks(thinkTimeout); main.postDelayed(thinkTimeout, THINK_TIMEOUT_MS)
         localBusy = true
-        llmCommand(q, recentHistory().lastOrNull()?.first) { json, err ->
+        val prev = recentHistory().lastOrNull()?.first
+        llmCommand(q, prev) { json, err ->
             if (my != gen || state != State.THINKING) return@llmCommand
             localBusy = false
             main.removeCallbacks(thinkTimeout)
@@ -444,7 +447,7 @@ object Assistant {
                 else finish("폰 안 LLM이 답하지 못했어요.\n${err ?: ""}".trim())
                 return@llmCommand
             }
-            val intent = Brain.parse(json, q, now())
+            val intent = Brain.parse(json, q, now(), prev)
             Hub.log("비서: 폰 안 LLM → ${Brain.kind(intent)}")
             when (intent) {
                 is Brain.Intent.Act -> act(c, q, intent.action)
@@ -481,6 +484,7 @@ object Assistant {
             }
             LocalAnswer.Ask.Todos -> LocalAnswer.todos(Todos.list(c), today)
             LocalAnswer.Ask.Time -> LocalAnswer.time(n)
+            is LocalAnswer.Ask.Calc -> a.text
         }
     }
 

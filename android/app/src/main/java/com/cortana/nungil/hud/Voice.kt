@@ -111,17 +111,19 @@ object Voice {
     private fun plain(s: String) = s.replace("```json", "").replace("```", "").replace("**", "").trim()
 
     /** 받아쓴 말 앞에 붙은 부르는 말("헤이 이븐")을 뗀다. 음성인식이 한 낱말로 받아쓴 "헤이븐"도 */
-    private val WAKE = Regex("""^\s*(?:(?:헤이|해이|hey)\s*(?:이븐|이번|이분|이본|even|evan)|헤이븐|해이븐|heaven)[\s,.!?]*""", RegexOption.IGNORE_CASE)
+    private val WAKE = Regex("""^\s*(?:(?:헤이|해이|hey)[\s,.!、。]*(?:이븐|이번|이분|이본|even|evan)|헤이븐|해이븐|heaven)[\s,.!?、。！？]*""", RegexOption.IGNORE_CASE)
     fun stripWake(text: String): String = text.replace(WAKE, "").trim()
 
     /** 부르고 나서 하는 군말. 이것만 들리면 묻지 않고 계속 듣는다 */
     private val FILLERS = setOf(
         "응", "웅", "엉", "으응", "응응", "어", "어어", "음", "음음", "으음", "흠", "네", "예", "넵", "그래", "그래요",
         "아", "저기", "저기요", "잠깐", "잠깐만", "있잖아", "오케이", "ok", "okay", "yes", "yeah", "um", "uh", "hmm",
+        // 일본어·중국어로 들을 때의 군말(한국어로 들을 때는 koFix가 먼저 "응"·"네"로 바꾼다)
+        "うん", "う", "ん", "ええ", "はい", "あの", "えっと", "嗯", "嗯嗯", "啊", "呃", "哦", "恩",
     )
     /** "네 시", "네 개"의 "네"는 군말이 아니다 */
     private val COUNTER = Regex("^(?:시|개|명|번|살|분|달|주|시간|군데|가지|장|병|잔)")
-    private val WORD = Regex("""^([^\s,.!?…~]+)[\s,.!?…~]*""")
+    private val WORD = Regex("""^([^\s,.!?…~。、！？]+)[\s,.!?…~。、！？]*""")
 
     /** 앞에 붙은 군말을 뗀다("응 내일 날씨 어때" → "내일 날씨 어때"). 군말뿐이면 빈 글 */
     fun stripFiller(text: String): String {
@@ -148,6 +150,22 @@ object Voice {
         if (lang.startsWith("ko", ignoreCase = true)) text.any { it in '가'..'힣' || it in 'ㄱ'..'ㆎ' || it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' }
         else text.any { it.isLetterOrDigit() }
 
+    /**
+     * 한국어로 들을 때, 다국어 음성인식(SenseVoice·Whisper)이 짧은 소리를 일본어·중국어 글자로 받아쓴 것을 한국어로 되돌린다.
+     * "う。"·"うん"·"嗯" → "응", "はい" → "네". 그 밖의 일본어·중국어 글자는 그대로 둔다(말이 아니면 hasWords가 거른다)
+     */
+    private val KO_SOUND = mapOf(
+        "う" to "응", "うん" to "응", "ん" to "응", "うんうん" to "응응", "嗯" to "응", "嗯嗯" to "응응", "恩" to "응",
+        "はい" to "네", "ええ" to "네", "ね" to "네", "あ" to "아", "あー" to "아", "啊" to "아", "え" to "어", "えー" to "어", "呃" to "어",
+        "お" to "오", "哦" to "오", "うーん" to "음",
+    )
+    private val CJK_RUN = Regex("[\\u3040-\\u30ff\\u4e00-\\u9fff]+")
+    fun koFix(text: String, lang: String): String {
+        if (!lang.startsWith("ko", ignoreCase = true)) return text
+        val t = text.replace('。', '.').replace('、', ',').replace('！', '!').replace('？', '?')
+        return CJK_RUN.replace(t) { m -> KO_SOUND[m.value] ?: m.value }
+    }
+
     // ───── 한 일을 알리는 글 ─────
     private fun day(d: LocalDate) = "${d.monthValue}/${d.dayOfMonth} (${Format.dow(d)})"
 
@@ -170,7 +188,7 @@ object Voice {
     // ───── 안경 화면 ─────
     enum class Phase { LISTENING, THINKING, ANSWER, CHOOSE, CONFIRM }
 
-    /** status = 지금 하는 일 한 줄(부르면 "응", "생각하는 중"…), page = 답을 넘겨 보는 쪽, choices = 길안내 후보 */
+    /** status = 지금 하는 일 한 줄(부르면 빈 줄, 답장이면 누구에게, "생각하는 중"…), page = 답을 넘겨 보는 쪽, choices = 길안내 후보 */
     data class View(val phase: Phase, val status: String, val heard: String, val answer: String, val page: Int = 0,
                     val choices: List<String> = emptyList(), val cursor: Int = 0)
     data class Screen(val title: String, val pos: String, val lines: List<String>, val footer: String, val pages: Int = 1)
@@ -187,8 +205,10 @@ object Voice {
         }
         return when (v.phase) {
             Phase.LISTENING -> {
-                val said = if (heard.isBlank()) emptyList() else Layout.wrap(heard, widthPx).takeLast(rows - 2)
-                Screen("헤이 이븐", "듣는 중", listOf(v.status, "") + said,
+                // 부르면 따로 띄우는 말이 없다(제목 줄의 "듣는 중"). 답장이면 누구에게 보낼 말인지, 탈이 나면 그 까닭
+                val head = if (v.status.isBlank()) emptyList() else listOf(v.status, "")
+                val said = if (heard.isBlank()) emptyList() else Layout.wrap(heard, widthPx).takeLast(rows - head.size)
+                Screen("헤이 이븐", "듣는 중", head + said,
                     if (heard.isBlank()) "왼쪽 탭: 취소" else "오른쪽 탭: 바로 보내기 · 왼쪽 탭: 취소")
             }
             Phase.THINKING -> Screen("헤이 이븐", "", quote(3) + listOf("", v.status), "왼쪽 탭: 취소")

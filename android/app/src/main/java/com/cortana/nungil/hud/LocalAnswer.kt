@@ -1,5 +1,7 @@
 package com.cortana.nungil.hud
 
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.time.LocalDate
 import java.time.LocalDateTime
 
@@ -15,6 +17,8 @@ object LocalAnswer {
         data class Schedule(val from: LocalDate, val to: LocalDate) : Ask()
         object Todos : Ask()
         object Time : Ask()
+        /** 셈: text = 답("24 + 36 = 60") */
+        data class Calc(val text: String) : Ask()
     }
 
     /** 날씨 답에 쓰는 것들(Env가 가진 것) */
@@ -34,6 +38,7 @@ object LocalAnswer {
     fun route(q: String, now: LocalDateTime): Ask? {
         val c = compact(q)
         if (c.isEmpty() || COMMAND.containsMatchIn(c)) return null
+        calc(c)?.let { return Ask.Calc(it) }
         val today = now.toLocalDate()
         if (SCHEDULE_NOUN.containsMatchIn(c) && ASKING.containsMatchIn(c)) {
             val s = KoTime.span(q, today) ?: KoTime.Span(today, today)
@@ -46,6 +51,53 @@ object LocalAnswer {
         if (TODO_NOUN.containsMatchIn(c) && ASKING.containsMatchIn(c)) return Ask.Todos
         if (TIME.containsMatchIn(c)) return Ask.Time
         return null
+    }
+
+    // ───── 셈("24 더하기 36은?") ─────
+    private val NUM = Regex("""\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?""")
+    private val OPS = listOf("더하기" to '+', "플러스" to '+', "+" to '+', "빼기" to '-', "마이너스" to '-', "곱하기" to '×', "×" to '×', "나누기" to '÷', "÷" to '÷')
+    /** 숫자 뒤에 붙어도 되는 단위("36분" — 음성인식이 "36은"을 "36분"으로 받아쓰기도 한다) */
+    private val UNITS = listOf("시간", "분", "초", "원", "개", "명", "살")
+    /** 셈 앞뒤에 와도 되는 말("계산해 줘", "은 얼마야?") */
+    private val AROUND = Regex("""(?:계산해줘|계산해|계산|얼마예요|얼마야|얼마지|얼마|몇이야|몇|뭐야|뭐지|해줘|해봐|알려줘|정답|결과|이야|이에요|예요|에요|은|는|이|가|을|를|요|야|지|냐|니|=|[?.!~,])*""")
+
+    /** 숫자와 더하기·빼기·곱하기·나누기로만 된 말이면 셈한 답("24 + 36 = 60"), 아니면 null. c = 띄어쓰기를 뺀 말 */
+    fun calc(c: String): String? {
+        val start = c.indexOfFirst { it.isDigit() }
+        if (start < 0 || !AROUND.matches(c.substring(0, start))) return null
+        var i = start
+        val nums = ArrayList<BigDecimal>(); val ops = ArrayList<Char>()
+        while (true) {
+            val n = NUM.find(c, i)?.takeIf { it.range.first == i } ?: return null
+            if (n.value.length > 1 && n.value[0] == '0' && n.value[1] != '.') return null      // 010… 같은 번호는 셈이 아니다
+            nums += BigDecimal(n.value.replace(",", "")); i = n.range.last + 1
+            UNITS.firstOrNull { c.startsWith(it, i) }?.let { i += it.length }
+            val op = OPS.firstOrNull { c.startsWith(it.first, i) } ?: break
+            ops += op.second; i += op.first.length
+        }
+        if (ops.isEmpty() || !AROUND.matches(c.substring(i))) return null
+        // 곱하기·나누기를 먼저
+        val terms = arrayListOf(nums[0]); val adds = ArrayList<Char>()
+        for (k in ops.indices) {
+            val b = nums[k + 1]
+            when (ops[k]) {
+                '×' -> terms[terms.lastIndex] = terms.last().multiply(b)
+                '÷' -> { if (b.signum() == 0) return "0으로는 나눌 수 없어요."; terms[terms.lastIndex] = terms.last().divide(b, 12, RoundingMode.HALF_UP) }
+                else -> { adds += ops[k]; terms += b }
+            }
+        }
+        var r = terms[0]
+        for (k in adds.indices) r = if (adds[k] == '+') r.add(terms[k + 1]) else r.subtract(terms[k + 1])
+        val expr = nums.indices.joinToString(" ") { k -> (if (k == 0) "" else "${ops[k - 1]} ") + num(nums[k]) }
+        return "$expr = ${num(r.setScale(6, RoundingMode.HALF_UP))}"
+    }
+
+    /** 1500 → "1,500", 2.500000 → "2.5" */
+    private fun num(b: BigDecimal): String {
+        val s = b.stripTrailingZeros().toPlainString()
+        val neg = s.startsWith("-"); val body = s.removePrefix("-")
+        val ip = body.substringBefore('.'); val fp = body.substringAfter('.', "")
+        return (if (neg) "-" else "") + ip.reversed().chunked(3).joinToString(",").reversed() + (if (fp.isEmpty()) "" else ".$fp")
     }
 
     private fun md(d: LocalDate) = "${d.monthValue}/${d.dayOfMonth} (${Format.dow(d)})"
